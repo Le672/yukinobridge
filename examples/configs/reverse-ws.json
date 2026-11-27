@@ -1,0 +1,6 @@
+{
+  "apiToken": "env:STARBRIDGE_API_TOKEN",
+  "adminToken": "env:STARBRIDGE_ADMIN_TOKEN",
+  "bots": [{ "id": "main", "selfId": 123456789, "type": "reverse-ws", "token": "env:QQ_UPSTREAM_TOKEN" }],
+  "reverseClients": [{ "id": "nonebot", "botId": "main", "url": "ws://127.0.0.1:8080/onebot/v11/ws", "token": "env:NONEBOT_TOKEN", "role": "Universal" }]
+}

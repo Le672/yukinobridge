@@ -1,0 +1,29 @@
+{
+  "name": "starbridge",
+  "version": "0.1.0",
+  "description": "星桥：面向 QQ 的多账号 OneBot 11 运行时与可扩展机器人框架",
+  "repository": { "type": "git", "url": "git+https://github.com/Le672/starbridge.git" },
+  "homepage": "https://github.com/Le672/starbridge#readme",
+  "bugs": { "url": "https://github.com/Le672/starbridge/issues" },
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=24.2.0" },
+  "exports": {
+    ".": { "types": "./dist/sdk.d.ts", "import": "./dist/sdk.js" },
+    "./server": { "types": "./dist/server.d.ts", "import": "./dist/server.js" },
+    "./runtime": { "types": "./dist/runtime.d.ts", "import": "./dist/runtime.js" },
+    "./config": { "types": "./dist/config.d.ts", "import": "./dist/config.js" }
+  },
+  "scripts": {
+    "dev": "tsx watch src/cli.ts",
+    "demo": "tsx src/cli.ts --demo",
+    "start": "node dist/cli.js",
+    "build": "tsc -p tsconfig.build.json",
+    "check": "tsc --noEmit",
+    "test": "node --import tsx --test --test-concurrency=1 test/*.test.ts",
+    "smoke": "node scripts/smoke.mjs",
+    "verify": "npm run check && npm test && npm run build && npm run smoke"
+  },
+  "dependencies": { "ws": "^8.23.0", "zod": "^4.6.7" },
+  "devDependencies": { "@types/node": "^24.10.0", "@types/ws": "^8.18.2", "tsx": "^4.23.15", "typescript": "^5.9.3" }
+}

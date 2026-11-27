@@ -1,0 +1,9 @@
+node_modules
+dist
+data
+artifacts
+.git
+.env
+starbridge.json
+test
+*.log

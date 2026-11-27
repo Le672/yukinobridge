@@ -1,0 +1,20 @@
+services:
+  starbridge:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5700:5700"
+    environment:
+      STARBRIDGE_API_TOKEN: ${STARBRIDGE_API_TOKEN:?Set STARBRIDGE_API_TOKEN}
+      STARBRIDGE_ADMIN_TOKEN: ${STARBRIDGE_ADMIN_TOKEN:?Set STARBRIDGE_ADMIN_TOKEN}
+      QQ_UPSTREAM_TOKEN: ${QQ_UPSTREAM_TOKEN:?Set QQ_UPSTREAM_TOKEN}
+    volumes:
+      - ./starbridge.json:/app/starbridge.json:ro
+      - starbridge-data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5700/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  starbridge-data:

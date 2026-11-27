@@ -1,0 +1,31 @@
+{
+  "host": "127.0.0.1",
+  "port": 5700,
+  "apiToken": "env:STARBRIDGE_API_TOKEN",
+  "adminToken": "env:STARBRIDGE_ADMIN_TOKEN",
+  "database": "./data/starbridge.sqlite",
+  "owners": [],
+  "actionTimeoutMs": 15000,
+  "maxConcurrentActions": 16,
+  "maxQueuedActions": 256,
+  "retentionDays": 7,
+  "bots": [
+    {
+      "id": "main",
+      "selfId": 123456789,
+      "type": "ws",
+      "url": "ws://127.0.0.1:3001",
+      "token": "env:QQ_UPSTREAM_TOKEN",
+      "reconnectMs": 1000
+    }
+  ],
+  "webhooks": [],
+  "reverseClients": [],
+  "plugins": [
+    {
+      "path": "./examples/plugins/welcome.mjs",
+      "enabled": true,
+      "allowActions": ["send_group_msg", "send_private_msg"]
+    }
+  ]
+}

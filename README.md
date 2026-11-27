@@ -1,0 +1,133 @@
+# 星桥 Starbridge
+
+面向 QQ 的多账号 OneBot 11 运行时与机器人开发框架。TypeScript + Node.js 原生 HTTP + WebSocket + SQLite，附本地管理控制台、插件 SDK 和集成测试。
+
+**当前为 0.1.0，可运行的框架基础版本，不是已完成 QQ 原生接入的替代品。** 真实 QQ 登录、底层收发、媒体上传和群管理由外部 OneBot 协议端提供。本项目实现连接管理、透明动作转发、应用开发与可靠性设施。没有 QQ 客户端注入代码、独立 QQ 协议栈或真实账号端到端验收；不能据此宣称已经与 LLBot / NapCat / SnowLuma 全面平齐或超越。详见 [功能与证据矩阵](docs/parity.md)。
+
+## 立即运行
+
+要求 Node.js **24.2+**（使用 `node:sqlite`，建议 Node 24 LTS），不需要 Python、Redis 或外部数据库。
+
+```powershell
+npm.cmd install
+npm.cmd run demo
+```
+
+macOS / Linux 使用 `npm` 即可。Windows PowerShell 如果禁止 `.ps1` 脚本，用 `npm.cmd` 无需修改执行策略。
+
+打开 `http://127.0.0.1:5700`，用终端打印的**管理令牌**登录。演示账号可以模拟接收 `/ping`、`/help`、`/echo 内容`、`/count`，并在控制台查看插件回复。演示不会登录或发送到真实 QQ。
+
+演示令牌每次启动随机生成，不写入配置。可设置 `STARBRIDGE_ADMIN_TOKEN` 和 `STARBRIDGE_API_TOKEN` 固定令牌。两者均至少 16 字符且必须不同。
+
+## 已实现
+
+- **多账号运行时**：账号隔离路由、独立动作并发/等待队列、独立事件消费队列、优雅关闭。
+- **上游连接**：主动连接 OneBot WebSocket、接收上游反向 Universal WebSocket、HTTP 动作调用 + HTTP 事件上报；支持加载本地自定义驱动模块。
+- **下游 OneBot 11**：HTTP JSON/表单/GET，正向 WebSocket API/Event/Universal，反向 WebSocket API/Event/Universal。
+- **透明扩展**：未知扩展动作、参数、消息段、事件附加字段和响应附加字段保留；正确隔离和还原 `echo`。
+- **插件 SDK**：命令、事件筛选、owner/group 限制、自定义动作、定时器、独立 KV 存储、启停、手动热重载及失败回滚。
+- **事件日志**：SQLite WAL 持久化、账号/类型查询、递增游标补拉、默认保留 7 天、管理端 SSE 实时事件流。
+- **Webhook outbox**：事件和投递任务同一事务、HMAC-SHA1、指数退避、稳定投递 ID、死信查询和重投。
+- **快速操作**：回复、群聊 at、撤回、踢人、禁言、好友/群申请审批；真实执行依赖上游动作支持。
+- **管理控制台**：运行概览、演示消息、事件 JSON、动作调试、插件启停/重载、调用审计、日志和死信恢复。
+- **边界控制**：独立管理/API/上游令牌、默认本机监听、同源检查、载荷大小与速率限制、WebSocket 背压、超时与连接重建。
+
+这些是当前项目功能，不代表其他项目缺少这些功能。插件是可信本地代码；异常捕获和协作式超时不等于进程隔离。
+
+## 连接真实协议端
+
+先让自己的 OneBot 11 协议端成功登录。复制示例配置，替换 QQ 号、端口和令牌；不要复制其他项目代码或依赖未核实的下载包。
+
+```powershell
+Copy-Item starbridge.example.json starbridge.json
+$env:STARBRIDGE_API_TOKEN = node -e "console.log(require('node:crypto').randomBytes(24).toString('hex'))"
+$env:STARBRIDGE_ADMIN_TOKEN = node -e "console.log(require('node:crypto').randomBytes(24).toString('hex'))"
+$env:QQ_UPSTREAM_TOKEN = "与已有协议端一致的足够长令牌"
+npm.cmd run build
+npm.cmd start -- --config starbridge.json
+```
+
+`starbridge.example.json` 默认连接 `ws://127.0.0.1:3001`。这个端口是示例值，**不是对各项目默认端口的断言**。`selfId` 必须是已登录账号的真实 QQ 号；收到不同 `self_id` 的事件会拒绝入库。
+
+- **上游正向 WS**：`type: "ws"`，配置 OneBot Universal WS 地址。
+- **上游反向 WS**：见 `examples/configs/reverse-ws.json`，让协议端连接 `ws://127.0.0.1:5700/upstream/main`，携带令牌与正确的 `X-Self-ID`，角色为 `Universal`。暂不接受上游分离 API/Event 两条连接。
+- **上游 HTTP**：见 `examples/configs/http.json`，动作地址使用 `url/<action>`，事件上报到 `/upstream/main/events`。`eventToken` 为入站鉴权，`secret` 验证原始请求体签名。
+
+每个账号可选择不同类型的上游。多个框架进程不要共享同一个 SQLite 文件；当前版本面向单实例，不是分布式消费集群。
+
+自定义接入通过 `type: "custom"` 和本地 `module` 加载 `createDriver(config, hooks)`，见 [自定义驱动契约](examples/drivers/README.md)。这使原生驱动可以作为单独模块开发，但仓库本身尚未提供 QQ 原生驱动实现。程序也可通过包的 `starbridge/server`、`starbridge/runtime`、`starbridge/config` 入口嵌入自己的应用。
+
+## 给 NoneBot 等应用提供 OneBot
+
+默认账号为 `bots[0]`，多账号建议使用明确路径：
+
+| 用途 | 路径 |
+| --- | --- |
+| HTTP 动作 | `POST /onebot/main/send_group_msg` |
+| HTTP 动作信封 | `POST /onebot/main`，请求 `{ "action": "get_login_info", "params": {}, "echo": 1 }` |
+| 默认账号 HTTP | `POST /send_group_msg`、`GET /get_login_info`、`POST /` |
+| 正向 Universal WS | `ws://127.0.0.1:5700/onebot/main/ws` |
+| 正向 API / Event WS | `/onebot/main/api`、`/onebot/main/event` |
+| 默认账号 WS | `/`、`/api`、`/event` |
+
+HTTP / WS 通过 `Authorization: Bearer <apiToken>` 鉴权；协议入口也接受标准 `access_token` 查询参数。为避免日志暴露，优先使用 Header。管理接口只接受 Header 中的独立 `adminToken`。
+
+需要框架主动连接应用时，配置 `reverseClients`。示例 NoneBot 路径为常见形态，必须与自己的适配器配置一致，当前未用真实 NoneBot 实例联调。
+
+```json
+{
+  "id": "nonebot", "botId": "main",
+  "url": "ws://127.0.0.1:8080/onebot/v11/ws",
+  "token": "env:NONEBOT_TOKEN", "role": "Universal"
+}
+```
+
+## 开发插件
+
+先 `npm run build`，参考 `examples/plugins/welcome.mjs`。插件为 ESM 模块，默认导出一个定义对象；可使用 `dist/sdk.js` 提供的类型、消息段工厂与 `definePlugin`。
+
+```javascript
+import { definePlugin, segment } from '../../dist/sdk.js';
+export default definePlugin({
+  id: 'hello', name: '问候', version: '1.0.0',
+  setup(ctx) {
+    ctx.command('hello', '打个招呼', async c => {
+      await c.reply([segment.text('你好，星桥。')]);
+    });
+  }
+});
+```
+
+在 `plugins` 中填写路径并授予需要的 SDK 动作，例如 `allowActions: ["send_private_msg", "send_group_msg"]`。默认不授权任何动作。`["*"]` 允许全部 SDK 动作，应谨慎使用。本地插件可访问 Node.js 和网络，因此此清单**不是恶意代码沙箱**。SDK 详见 [插件开发](docs/plugins.md)。
+
+## 验证与部署
+
+```powershell
+npm.cmd run verify
+```
+
+执行严格类型检查、自动化测试、构建和编译产物冒烟测试。覆盖 HTTP、双向 WS、echo、账号隔离、HMAC、快速回复、超时无重复发送、重连、事件重放、插件回滚、自定义驱动、持久化、前端表单和关闭。测试使用模拟 OneBot 服务，不证明真实 QQ 版本兼容。实际执行记录见 [validation.md](docs/validation.md)。
+
+提供 `Dockerfile`、`compose.yaml` 和 Windows/Linux、Node 24/26 CI 配置。Docker 内需设置 `host: "0.0.0.0"`、`allowRemote: true`，宿主映射默认只绑定 `127.0.0.1`。容器中 `127.0.0.1` 指向容器自身，上游地址必须改为可达的宿主或服务地址；不能直接照抄本机示例。Docker 构建和跨平台 CI 尚需在相应环境运行验证。
+
+数据库含消息正文，请按自己的数据保留要求保护 `data/`。`set_restart` 等动作透明转发给上游，不会重启星桥；`get_version_info` / `get_status` 同样保留上游语义。星桥自身状态使用 `starbridge.get_runtime`。连接状态表示传输连接，不等同于 QQ 在线。
+
+## 项目结构
+
+```text
+src/
+  drivers/       HTTP / WS / 反向 WS / 模拟驱动
+  protocol.ts    OneBot 类型、CQ 编解码、参数处理
+  runtime.ts     多账号动作和事件调度
+  plugins.ts     插件生命周期、命令、存储与权限
+  store.ts       SQLite 事件、审计与 outbox
+  webhooks.ts    持久化投递与重试
+  server.ts      HTTP / WS / 管理接口
+  sdk.ts         插件和驱动类型导出
+web/             无外部 CDN 的控制台
+test/            自动化单元和集成测试
+docs/            架构、接口、对标与演进计划
+examples/        接入配置与插件示例
+```
+
+架构与可靠性限制：[architecture.md](docs/architecture.md) · API：[api.md](docs/api.md) · 对标与下一阶段：[parity.md](docs/parity.md)。
