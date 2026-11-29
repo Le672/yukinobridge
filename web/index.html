@@ -2,60 +2,59 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="color-scheme" content="dark"><title>星桥 · Starbridge</title>
+  <meta name="color-scheme" content="dark"><title>YukinoBridge</title>
   <link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script>
 </head>
 <body>
   <section id="login" class="login-shell">
     <form id="login-form" class="login-card">
-      <img src="/favicon.svg" width="48" height="48" alt="星桥标志">
-      <p class="eyebrow">STARBRIDGE / CONTROL ROOM</p><h1>让连接，<br>成为可能。</h1>
-      <p class="muted">多账号 OneBot 运行时与机器人框架</p>
-      <label for="token">管理令牌</label><input id="token" type="password" placeholder="粘贴终端或配置中的 adminToken" autocomplete="off" required minlength="16">
-      <button type="submit" class="primary">进入控制台 <span>↗</span></button>
-      <p id="login-error" class="error" role="alert"></p><p class="fine">令牌仅保存在当前页面内存中。刷新后需重新登录。</p>
+      <div class="login-brand"><img src="/favicon.svg" width="40" height="40" alt=""><h1>YukinoBridge</h1></div>
+      <label for="token">管理令牌</label><input id="token" type="password" placeholder="adminToken" autocomplete="off" required minlength="16" autofocus>
+      <button type="submit" class="primary">登录</button>
+      <p id="login-error" class="error" role="alert"></p>
     </form>
-    <div class="login-art" aria-hidden="true"><div class="orbit one"></div><div class="orbit two"></div><div class="orbit three"></div><div class="star">✦</div><span>BUILT FOR CONNECTION.</span></div>
   </section>
   <div id="app" class="app hidden">
     <aside class="sidebar">
-      <a href="#overview" class="brand"><img src="/favicon.svg" width="30" height="30" alt=""><strong>星桥<span>STARBRIDGE</span></strong></a>
-      <p class="nav-label">WORKSPACE</p>
+      <a href="#overview" class="brand" data-view="overview" aria-label="YukinoBridge 概览"><img src="/favicon.svg" width="30" height="30" alt=""><strong>YukinoBridge</strong></a>
       <nav aria-label="主导航">
-        <button class="nav active" data-view="overview"><span>◈</span>运行概览</button>
-        <button class="nav" data-view="events"><span>≋</span>事件流</button>
-        <button class="nav" data-view="actions"><span>⌘</span>动作调试</button>
-        <button class="nav" data-view="plugins"><span>⊞</span>插件管理</button>
-        <button class="nav" data-view="audit"><span>◷</span>调用审计</button>
-        <button class="nav" data-view="logs"><span>⌁</span>运行日志</button>
-        <button class="nav" data-view="deliveries"><span>↗</span>失败投递</button>
+        <button class="nav active" data-view="overview" aria-current="page"><span aria-hidden="true">◈</span>概览</button>
+        <button class="nav" data-view="accounts"><span aria-hidden="true">◉</span>QQ 登录</button>
+        <button class="nav" data-view="events"><span aria-hidden="true">≋</span>事件</button>
+        <button class="nav" data-view="actions"><span aria-hidden="true">⌘</span>动作</button>
+        <button class="nav" data-view="plugins"><span aria-hidden="true">⊞</span>插件</button>
+        <button class="nav" data-view="audit"><span aria-hidden="true">◷</span>审计</button>
+        <button class="nav" data-view="logs"><span aria-hidden="true">⌁</span>日志</button>
+        <button class="nav" data-view="deliveries"><span aria-hidden="true">↗</span>失败投递</button>
       </nav>
-      <div class="sidebar-bottom"><div class="version"><i></i> ONEBOT 11 · v0.1.0</div><button id="logout" class="text-button">退出控制台 ↗</button></div>
+      <div class="sidebar-bottom"><div class="connection" title="事件流"><i id="connection-dot" class="off"></i><span id="connection-text">连接中</span></div><button id="logout" class="text-button">退出</button></div>
     </aside>
     <main>
-      <header class="topbar"><div><span class="muted">工作空间</span><span class="slash">/</span><span id="breadcrumb">运行概览</span></div><div class="connection"><i id="connection-dot"></i><span id="connection-text">正在连接</span></div></header>
       <div id="notice" class="notice hidden" role="status"></div>
       <section id="view-overview" class="view">
-        <div class="page-title"><div><p class="eyebrow">YOUR BOTS, AT A GLANCE</p><h1>运行概览<span class="title-dot">.</span></h1><p class="muted">从一次连接，到每一条消息。</p></div><button id="refresh" class="secondary">↻ 刷新状态</button></div>
+        <div class="page-title"><h1>概览</h1><button id="refresh" class="secondary">刷新</button></div>
         <div class="stats">
-          <article><span>传输已连接</span><strong id="stat-online">—</strong><small>仅代表协议连接，QQ 状态请查询 get_status</small></article>
-          <article><span>已存储事件</span><strong id="stat-events">—</strong><small>持久化 · 支持游标重放</small></article>
-          <article><span>动作调用</span><strong id="stat-actions">—</strong><small id="stat-failures">— 次失败</small></article>
+          <article><span>已连接</span><strong id="stat-online">—</strong></article>
+          <article><span>事件</span><strong id="stat-events">—</strong></article>
+          <article><span>动作</span><strong id="stat-actions">—</strong><small id="stat-failures">失败 —</small></article>
           <article><span>运行时长</span><strong id="stat-uptime">—</strong><small id="stat-memory">— MB · Node.js</small></article>
         </div>
-        <div class="section-title"><h2>连接的账号</h2><span id="account-count" class="muted"></span></div><div id="bots" class="bot-grid"></div>
-        <div class="overview-bottom"><section class="panel"><div class="panel-title"><h2>最近事件</h2><button class="text-button" data-goto="events">查看全部 ↗</button></div><div id="recent-events"></div></section>
-        <section class="panel playground"><p class="eyebrow">LOCAL PLAYGROUND</p><h2>第一条消息，<br>从这里开始。</h2><p class="muted">选择演示账号，输入 /ping 或 /help。事件会经过与真实连接相同的插件管线。</p><form id="demo-form"><label for="demo-bot">演示账号</label><select id="demo-bot"></select><label for="demo-text">模拟收到的消息</label><input id="demo-text" value="/ping" maxlength="10000" required><button class="primary" type="submit">注入演示事件 ↗</button></form><p class="fine">仅本地模拟，不会向真实 QQ 发送消息。</p></section></div>
+        <div class="section-title"><h2>账号</h2><span id="account-count" class="count"></span></div><div id="bots" class="bot-grid"></div>
+        <div class="overview-bottom"><section class="panel"><div class="panel-title"><h2>最近事件</h2><button class="text-button" data-goto="events">全部</button></div><div id="recent-events"></div></section>
+        <section class="panel playground"><h2>消息测试</h2><form id="demo-form"><label for="demo-bot">模拟账号</label><select id="demo-bot"></select><label for="demo-text">消息</label><input id="demo-text" value="/ping" maxlength="10000" required><button class="primary" type="submit">发送</button></form></section></div>
       </section>
-      <section id="view-events" class="view hidden"><div class="page-title"><div><p class="eyebrow">OBSERVE / REPLAY</p><h1>事件流<span class="title-dot">.</span></h1><p class="muted">原始 OneBot 事件，实时观察与持久化查询。</p></div><button id="events-refresh" class="secondary">↻ 加载最新</button></div>
-        <div class="toolbar"><label>账号 <select id="events-bot"><option value="">全部账号</option></select></label><label>类型 <select id="events-type"><option value="">全部类型</option><option>message</option><option>message_sent</option><option>notice</option><option>request</option><option>meta_event</option></select></label><label>起始游标 <input id="events-after" type="number" min="0" value="0"></label><button id="events-query" class="secondary">查询后续 100 条</button><span class="muted">点击事件展开 JSON</span></div><section class="panel"><div id="event-list"></div></section>
+      <section id="view-accounts" class="view hidden"><div class="page-title"><h1>QQ 登录</h1><button id="auth-refresh" class="secondary">刷新</button></div>
+        <div class="two-columns"><section class="panel"><label for="auth-bot">账号</label><select id="auth-bot"></select><p id="auth-state" role="status">未配置账号</p><div class="plugin-actions"><button id="auth-login" class="primary" type="button">扫码登录</button><button id="auth-logout" class="secondary" type="button">退出 QQ</button><button id="auth-restart" class="secondary" type="button">重启</button></div><div id="auth-verification" class="hidden"><p><a id="auth-link" target="_blank" rel="noopener noreferrer">打开验证</a></p></div><form id="auth-captcha-form" class="hidden"><label for="auth-ticket">ticket</label><input id="auth-ticket" autocomplete="off" required><label for="auth-randstr">randstr</label><input id="auth-randstr" autocomplete="off" required><button class="primary" type="submit">提交</button></form><form id="auth-sms-form" class="hidden"><label for="auth-sms">短信验证码</label><input id="auth-sms" inputmode="numeric" autocomplete="off" required><button class="primary" type="submit">提交</button></form></section>
+        <section class="panel qr-panel"><h2>二维码</h2><img id="auth-qr" class="auth-qr hidden" alt="QQ 登录二维码" width="256" height="256"><p id="auth-hint" class="muted">等待扫码</p></section></div>
       </section>
-      <section id="view-actions" class="view hidden"><div class="page-title"><div><p class="eyebrow">INSPECT / EXECUTE</p><h1>动作调试<span class="title-dot">.</span></h1><p class="muted">直接调用 OneBot 动作，查看完整响应。</p></div></div><div class="two-columns"><section class="panel"><form id="action-form"><label for="action-bot">目标账号</label><select id="action-bot"></select><label for="action-name">动作名称</label><input id="action-name" list="action-options" value="get_login_info" required><datalist id="action-options"><option>get_login_info</option><option>get_status</option><option>get_friend_list</option><option>get_group_list</option><option>send_private_msg</option><option>send_group_msg</option><option>get_msg</option><option>get_group_msg_history</option><option>starbridge.get_capabilities</option><option>starbridge.get_events</option></datalist><label for="action-params">参数 / JSON</label><textarea id="action-params" spellcheck="false" rows="13">{}</textarea><button class="primary" type="submit">执行动作 ↗</button><p class="fine">真实账号动作会立即执行。消息发送、踢人等动作不会自动重试。</p></form></section><section class="panel"><div class="panel-title"><h2>响应</h2><span id="action-time" class="muted"></span></div><pre id="action-result">等待执行…</pre></section></div></section>
-      <section id="view-plugins" class="view hidden"><div class="page-title"><div><p class="eyebrow">EXTEND / COMPOSE</p><h1>插件管理<span class="title-dot">.</span></h1><p class="muted">命令、事件监听、定时任务与独立存储。</p></div></div><div id="plugin-list" class="bot-grid"></div><p class="fine">插件为本地可信代码，与宿主共享进程。权限清单约束 SDK 调用，不构成安全沙箱。</p></section>
-      <section id="view-audit" class="view hidden"><div class="page-title"><div><p class="eyebrow">TRACE EVERY ACTION</p><h1>调用审计<span class="title-dot">.</span></h1><p class="muted">仅记录元数据，不保存动作令牌和请求参数。</p></div><button id="audit-refresh" class="secondary">↻ 刷新</button></div><div class="panel table-wrap"><table><thead><tr><th>时间</th><th>账号</th><th>动作</th><th>结果</th><th>耗时</th><th>来源</th></tr></thead><tbody id="audit-list"></tbody></table></div></section>
-      <section id="view-logs" class="view hidden"><div class="page-title"><div><p class="eyebrow">RUNTIME SIGNALS</p><h1>运行日志<span class="title-dot">.</span></h1><p class="muted">当前进程最近 300 条日志。</p></div><button id="logs-refresh" class="secondary">↻ 刷新</button></div><section class="panel"><pre id="log-list"></pre></section></section>
-      <section id="view-deliveries" class="view hidden"><div class="page-title"><div><p class="eyebrow">RECOVER / DELIVER</p><h1>失败投递<span class="title-dot">.</span></h1><p class="muted">超过重试上限的 Webhook 会进入死信队列，可手动恢复。</p></div><button id="deliveries-refresh" class="secondary">↻ 刷新</button></div><section class="panel"><div id="delivery-list"></div></section></section>
-      <footer><span>STARBRIDGE · OPEN BY DESIGN</span><span>OneBot 11 / 本地控制台</span></footer>
+      <section id="view-events" class="view hidden"><div class="page-title"><h1>事件</h1><button id="events-refresh" class="secondary">刷新</button></div>
+        <div class="toolbar"><label>账号<select id="events-bot"><option value="">全部账号</option></select></label><label>类型<select id="events-type"><option value="">全部类型</option><option>message</option><option>message_sent</option><option>notice</option><option>request</option><option>meta_event</option></select></label><label>游标<input id="events-after" type="number" min="0" value="0"></label><button id="events-query" class="secondary">查询</button></div><section class="panel"><div id="event-list"></div></section>
+      </section>
+      <section id="view-actions" class="view hidden"><div class="page-title"><h1>动作</h1></div><div class="two-columns"><section class="panel"><form id="action-form"><label for="action-bot">账号</label><select id="action-bot"></select><label for="action-name">动作</label><input id="action-name" list="action-options" value="get_login_info" required><datalist id="action-options"><option>get_login_info</option><option>get_status</option><option>get_friend_list</option><option>get_group_list</option><option>send_private_msg</option><option>send_group_msg</option><option>get_msg</option><option>get_group_msg_history</option><option>yukinobridge.get_capabilities</option><option>yukinobridge.get_events</option></datalist><label for="action-params">参数</label><textarea id="action-params" spellcheck="false" rows="11" aria-label="JSON 参数">{}</textarea><button class="primary" type="submit">执行</button></form></section><section class="panel"><div class="panel-title"><h2>响应</h2><span id="action-time" class="muted"></span></div><pre id="action-result">—</pre></section></div></section>
+      <section id="view-plugins" class="view hidden"><div class="page-title"><h1>插件</h1></div><div id="plugin-list" class="bot-grid"></div></section>
+      <section id="view-audit" class="view hidden"><div class="page-title"><h1>审计</h1><button id="audit-refresh" class="secondary">刷新</button></div><div class="panel table-wrap"><table><thead><tr><th>时间</th><th>账号</th><th>动作</th><th>结果</th><th>耗时</th><th>来源</th></tr></thead><tbody id="audit-list"></tbody></table></div></section>
+      <section id="view-logs" class="view hidden"><div class="page-title"><h1>日志</h1><button id="logs-refresh" class="secondary">刷新</button></div><section class="panel"><pre id="log-list"></pre></section></section>
+      <section id="view-deliveries" class="view hidden"><div class="page-title"><h1>失败投递</h1><button id="deliveries-refresh" class="secondary">刷新</button></div><section class="panel"><div id="delivery-list"></div></section></section>
     </main>
   </div>
 </body>

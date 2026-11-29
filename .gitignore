@@ -2,6 +2,8 @@ node_modules/
 dist/
 data/
 coverage/
+yukinobridge.json
+# Keep legacy local configuration private after renaming.
 starbridge.json
 .env
 .env.*
@@ -15,3 +17,5 @@ starbridge.json
 *.db-shm
 *.log
 artifacts/
+native/**/bin/
+native/**/obj/

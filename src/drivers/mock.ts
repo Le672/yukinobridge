@@ -23,11 +23,11 @@ export class MockDriver implements Driver {
     const p: Params = request.params ?? {};
     switch (request.action) {
       case 'get_login_info': return ok({ user_id: this.selfId, nickname: this.nickname });
-      case 'get_version_info': return ok({ app_name: 'Starbridge Mock', app_version: '0.1.0', protocol_version: 'v11' });
+      case 'get_version_info': return ok({ app_name: 'YukinoBridge Mock', app_version: '0.1.0', protocol_version: 'v11' });
       case 'get_status': return ok({ online: true, good: true });
       case 'get_friend_list': return ok([{ user_id: 20001, nickname: '演示用户', remark: '本地模拟' }]);
-      case 'get_group_list': return ok([{ group_id: 30001, group_name: '星桥测试群', member_count: 2, max_member_count: 200 }]);
-      case 'get_group_info': return ok({ group_id: Number(p.group_id), group_name: '星桥测试群', member_count: 2, max_member_count: 200 });
+      case 'get_group_list': return ok([{ group_id: 30001, group_name: 'YukinoBridge 测试群', member_count: 2, max_member_count: 200 }]);
+      case 'get_group_info': return ok({ group_id: Number(p.group_id), group_name: 'YukinoBridge 测试群', member_count: 2, max_member_count: 200 });
       case 'get_group_member_list': return ok([{ group_id: Number(p.group_id), user_id: 20001, nickname: '演示用户', role: 'member' }]);
       case 'get_stranger_info': return ok({ user_id: Number(p.user_id), nickname: '演示用户', sex: 'unknown', age: 0 });
       case 'can_send_image': case 'can_send_record': return ok({ yes: true });

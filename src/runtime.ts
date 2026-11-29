@@ -9,6 +9,7 @@ import { WebSocketDriver } from './drivers/websocket.js';
 import { HttpDriver } from './drivers/http.js';
 import { MockDriver } from './drivers/mock.js';
 import { ModuleDriver } from './drivers/module.js';
+import { QqDriver } from './drivers/qq.js';
 import { Store } from './store.js';
 import type { StoredEvent } from './store.js';
 import { Logger } from './log.js';
@@ -41,6 +42,7 @@ export class Runtime {
       }, onState: () => this.logger.log('info', `驱动状态变化: ${bot.id}`, this.drivers.get(bot.id)?.status()),
       onError: (error: unknown) => this.logger.log('warn', `驱动异常: ${bot.id}`, error) };
       const driver: Driver = bot.type === 'mock' ? new MockDriver(bot.id, bot.selfId, bot.nickname, hooks)
+        : bot.type === 'qq' ? new QqDriver(bot, hooks, config.actionTimeoutMs, config.maxBodyBytes)
         : bot.type === 'http' ? new HttpDriver(bot, hooks, config.actionTimeoutMs, config.maxBodyBytes)
         : bot.type === 'custom' ? new ModuleDriver(bot, hooks)
         : new WebSocketDriver(bot, hooks, config.actionTimeoutMs, config.maxBodyBytes);
@@ -92,14 +94,16 @@ export class Runtime {
     try {
       if (!this.active) throw new BotError(1503, '运行时未启动或正在关闭');
       const driver = this.drivers.get(botId); if (!driver) throw new BotError(1404, '账号不存在');
-      if (request.action === 'starbridge.get_runtime') response = ok(this.summary());
-      else if (request.action === 'starbridge.get_events') response = ok(this.store.events({ botId,
+      if (request.action === 'yukinobridge.get_runtime') response = ok(this.summary());
+      else if (request.action === 'yukinobridge.get_events') response = ok(this.store.events({ botId,
         after: this.numericParam(request.params?.after, 0), limit: Math.min(this.numericParam(request.params?.limit, 100), 500) }));
-      else if (request.action === 'starbridge.get_capabilities') response = ok({ protocol: 'OneBot 11',
+      else if (request.action === 'yukinobridge.get_capabilities') response = ok({ protocol: 'OneBot 11',
         standardActions: STANDARD_ACTIONS, knownExtensionActions: EXTENSION_ACTIONS,
         passthrough: ['ws', 'http', 'reverse-ws'].includes(this.config.bots.find(b => b.id === botId)!.type),
-        note: '列表仅为协议目录；真实支持取决于驱动/上游。未知扩展动作同样透传。',
-        localActions: ['starbridge.get_runtime', 'starbridge.get_events', 'starbridge.get_capabilities'] });
+        ...(driver.capabilities?.() ?? {}),
+        note: driver instanceof QqDriver ? 'implementedActions 是本驱动的 SDK 映射；真实 QQ 账号逐项验收尚未完成，不代表功能平齐。'
+          : '列表仅为协议目录；真实支持取决于驱动/上游。未知扩展动作同样透传。',
+        localActions: ['yukinobridge.get_runtime', 'yukinobridge.get_events', 'yukinobridge.get_capabilities'] });
       else if (request.action.startsWith('plugin.')) response = ok(await this.plugins.execute(botId, request.action, request.params ?? {}));
       else if (request.action === '.handle_quick_operation') {
         await this.quickOperation(botId, request.params?.context as OneBotEvent, request.params?.operation); response = ok();
@@ -153,7 +157,7 @@ export class Runtime {
       queuedEvents: this.pluginQueues.get(id)!.size }));
   }
   summary(): Params {
-    return { name: 'Starbridge', version: '0.1.0', protocol: 'OneBot 11', uptimeMs: Date.now() - this.startedAt,
+    return { name: 'YukinoBridge', version: '0.1.0', protocol: 'OneBot 11', uptimeMs: Date.now() - this.startedAt,
       node: process.version, memoryMb: Math.round(process.memoryUsage().rss / 1048576), bots: this.bots(),
       stats: this.store.stats(), plugins: this.plugins.list() };
   }

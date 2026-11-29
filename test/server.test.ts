@@ -7,7 +7,7 @@ import { setup, API, ADMIN, connect, action, eventually, sample } from './helper
 test('dashboard and health are public, admin and OneBot credentials are separate', async t => {
   const { base, api } = await setup(t);
   assert.equal((await fetch(`${base}/healthz`)).status, 200);
-  const html = await fetch(base); assert.match(await html.text(), /Starbridge/); assert.ok(html.headers.get('content-security-policy'));
+  const html = await fetch(base); assert.match(await html.text(), /YukinoBridge/); assert.ok(html.headers.get('content-security-policy'));
   assert.equal((await fetch(`${base}/admin/summary`)).status, 401);
   assert.equal((await api('/admin/summary')).status, 401);
   assert.equal((await api('/get_login_info', undefined, ADMIN)).status, 401);
@@ -73,7 +73,7 @@ test('admin can disable and reenable plugins without duplicating commands', asyn
 });
 test('persistent cursor replay and metadata-only audits are exposed', async t => {
   const { api, server } = await setup(t); server.runtime.ingest('alpha', sample()); server.runtime.ingest('alpha', sample({ message_id: 2 }));
-  const events = await (await api('/onebot/alpha/starbridge.get_events', { after: 1, limit: 10 })).json();
+  const events = await (await api('/onebot/alpha/yukinobridge.get_events', { after: 1, limit: 10 })).json();
   assert.equal(events.data.length, 1); assert.equal(events.data[0].event.message_id, 2);
   await api('/get_login_info'); const audit = server.runtime.store.audits()[0]!;
   assert.ok(!('params' in audit)); assert.ok(!('token' in audit));

@@ -4,7 +4,7 @@ import type { Logger } from './log.js';
 import { safeError, signature } from './util.js';
 import { readLimited } from './drivers/http.js';
 
-/** Durable at-least-once outbox. Consumers deduplicate using X-Starbridge-Delivery. */
+/** Durable at-least-once outbox. Consumers deduplicate using X-YukinoBridge-Delivery. */
 export class WebhookWorker {
   private timer?: NodeJS.Timeout;
   private running?: Promise<void>;
@@ -31,7 +31,7 @@ export class WebhookWorker {
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json',
         'X-Self-ID': String(this.config.bots.find(b => b.id === item.botId)!.selfId),
-        'X-Starbridge-Delivery': String(item.id), 'X-Starbridge-Event-ID': String(item.eventId), 'User-Agent': 'Starbridge/0.1.0' };
+        'X-YukinoBridge-Delivery': String(item.id), 'X-YukinoBridge-Event-ID': String(item.eventId), 'User-Agent': 'YukinoBridge/0.1.0' };
       if (target.secret) headers['X-Signature'] = signature(item.body, target.secret);
       const response = await fetch(target.url, { method: 'POST', headers, body: item.body, redirect: 'error',
         signal: AbortSignal.any([this.aborter.signal, AbortSignal.timeout(10000)]) });

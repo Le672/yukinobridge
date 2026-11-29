@@ -1,0 +1,90 @@
+using System.Security.Cryptography;
+using System.Text.Json.Nodes;
+using Lagrange.Core.Common;
+using Lagrange.Core.Message;
+
+namespace YukinoBridge.QQ;
+
+internal static class SelfTest
+{
+    internal static void Run()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "yukinobridge-qq-test-" + Guid.NewGuid().ToString("N"));
+        string keyVariable = "YUKINOBRIDGE_QQ_SELF_TEST_KEY";
+        string key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        Environment.SetEnvironmentVariable(keyVariable, key);
+        Directory.CreateDirectory(directory);
+        try
+        {
+            using (var vault = new SessionVault(directory, keyVariable, 12345))
+            {
+                var session = BotKeystore.CreateEmpty(); session.Uin = 12345; session.Uid = "not-plaintext-session-data";
+                vault.Save(session).GetAwaiter().GetResult();
+                Assert(vault.Load().Uid == session.Uid, "session roundtrip");
+                Assert(!File.ReadAllText(Path.Combine(directory, "session.enc")).Contains(session.Uid), "session encryption");
+                Throws(() => new SessionVault(directory, keyVariable, 12345), "account lease");
+                byte[] bytes = File.ReadAllBytes(Path.Combine(directory, "session.enc")); bytes[^1] ^= 1;
+                File.WriteAllBytes(Path.Combine(directory, "session.enc"), bytes);
+                Throws(() => vault.Load(), "session authentication");
+            }
+            File.Delete(Path.Combine(directory, "session.enc"));
+            int first;
+            using (var index = new MessageIndex(directory))
+            {
+                first = index.Remember(50, true, ulong.MaxValue, 100, 200);
+                Assert(first == index.Remember(50, true, ulong.MaxValue), "stable ids");
+                Assert(index.Find(first).Sequence == ulong.MaxValue, "lossless QQ sequence");
+                Assert(index.Remember(51, true, ulong.MaxValue) != first, "conversation isolation");
+                Assert(index.Remember(50, false, ulong.MaxValue) != first, "private/group isolation");
+                Assert(index.Remember(50, false, 1, 100) != index.Remember(50, false, 1, 200), "private sender sequence isolation");
+                string flag = index.RememberFriendRequest(100, "u_test");
+                Assert(index.FriendRequest(flag) == "u_test", "persisted friend request");
+                index.CompleteFriendRequest(flag);
+                Throws(() => index.FriendRequest(flag), "friend request cannot be handled twice");
+                string renewedFlag = index.RememberFriendRequest(100, "u_test");
+                Assert(renewedFlag != flag, "new friend request rotates its flag");
+                Throws(() => index.FriendRequest(flag), "new request does not reactivate an old flag");
+                Assert(index.FriendRequest(renewedFlag) == "u_test", "new friend request remains actionable");
+                using var media = new MediaSource([directory], 1024);
+                var codec = new MessageCodec(index, media, 12345, _ => throw new InvalidOperationException());
+                var chain = new MessageBuilder().Text("[CQ:at,qq=all] & hello").Build();
+                var evt = codec.Decode(BotMessage.CreateCustomGroup(50, 100, "Alice", 200, chain));
+                Assert(evt["group_id"]!.GetValue<long>() == 50, "group event");
+                Assert(evt["raw_message"]!.GetValue<string>().StartsWith("&#91;CQ:"), "CQ escaping");
+                var resources = new List<IDisposable>();
+                var encoded = codec.Encode(JsonNode.Parse("[{\"type\":\"text\",\"data\":{\"text\":\"hello\"}}]"), 50, true, resources).GetAwaiter().GetResult();
+                Assert(encoded.Count == 1, "outgoing text");
+                Throws(() => codec.Encode(JsonNode.Parse("[{\"type\":\"unsupported\",\"data\":{}}]"), 50, true, resources).GetAwaiter().GetResult(), "unsupported segments fail");
+                File.WriteAllText(Path.Combine(directory, "allowed.txt"), "media");
+                using var local = media.Read(Path.Combine(directory, "allowed.txt")).GetAwaiter().GetResult();
+                Assert(local.Length == 5, "local media");
+                Throws(() => media.Read(Path.Combine(directory, "..", "outside.txt")).GetAwaiter().GetResult(), "media root confinement");
+                using var base64 = media.Read("base64://aGVsbG8=").GetAwaiter().GetResult();
+                Assert(base64.Length == 5, "base64 media");
+                Throws(() => media.Read("base64://" + Convert.ToBase64String(new byte[2048])).GetAwaiter().GetResult(), "media limit");
+            }
+            using (var reopened = new MessageIndex(directory)) Assert(reopened.Find(first).Peer == 50, "restart persistence");
+            Assert(QqBridge.ParseGroupFlag("sbq1:12345:50:7:1:0", 12345).Group == 50, "group request flag");
+            Throws(() => QqBridge.ParseGroupFlag("sbq1:999:50:7:1:0", 12345), "wrong-account request flag");
+            Assert(QqBridge.Actions.Length == QqBridge.Actions.Distinct().Count(), "unique capabilities");
+            Assert(Convert.ToHexString(QqWire.SetAdmin(123, "u_test", true).Build()) == "087B1206755F746573741801", "admin wire fixture");
+            Assert(Convert.ToHexString(QqWire.Like("u_test", 3).Build()) == "5A06755F7465737460476803", "like wire fixture");
+            Assert(Convert.ToHexString(QqWire.ApproveFriend("u_test", true).Build()) == "08031206755F74657374", "approval wire fixture");
+            Assert(Convert.ToHexString(QqWire.MoveFile(123, "file", "/", "/dest").Build()) == "3216087B10071866220466696C652A012F32052F64657374", "file move includes destination directory");
+            var proto = Proto.Parse(new Proto().UInt(1, ulong.MaxValue).Text(2, "你好").Build());
+            Assert(Proto.UInt(proto, 1) == ulong.MaxValue, "protobuf uint64");
+            Assert(System.Text.Encoding.UTF8.GetString(Proto.Bytes(proto, 2)) == "你好", "protobuf UTF-8");
+            Throws(() => Proto.Parse([0]), "protobuf invalid tag");
+            Throws(() => Proto.Parse([0x12, 0x7f, 1]), "protobuf truncated bytes");
+            Throws(() => Proto.Parse([0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02]), "protobuf integer overflow");
+        }
+        finally { Environment.SetEnvironmentVariable(keyVariable, null); Directory.Delete(directory, true); }
+    }
+
+    private static void Assert(bool condition, string name) { if (!condition) throw new Exception("Self-test failed: " + name); }
+    private static void Throws(Action action, string name)
+    {
+        try { action(); } catch (BridgeException) { return; }
+        throw new Exception("Self-test expected failure: " + name);
+    }
+}

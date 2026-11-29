@@ -1,6 +1,6 @@
 {
-  "apiToken": "env:STARBRIDGE_API_TOKEN",
-  "adminToken": "env:STARBRIDGE_ADMIN_TOKEN",
+  "apiToken": "env:YUKINOBRIDGE_API_TOKEN",
+  "adminToken": "env:YUKINOBRIDGE_ADMIN_TOKEN",
   "bots": [{ "id": "main", "selfId": 123456789, "type": "http", "url": "http://127.0.0.1:3000", "token": "env:QQ_UPSTREAM_TOKEN", "eventToken": "env:QQ_EVENT_TOKEN", "secret": "env:QQ_EVENT_SECRET" }],
   "webhooks": [{ "id": "application", "botId": "main", "url": "http://127.0.0.1:8080/onebot/events", "secret": "env:WEBHOOK_SECRET", "maxAttempts": 5 }]
 }

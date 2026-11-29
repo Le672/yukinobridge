@@ -17,4 +17,4 @@ RUN mkdir -p /app/data && chown node:node /app/data
 USER node
 EXPOSE 5700
 VOLUME ["/app/data"]
-CMD ["node", "dist/cli.js", "--config", "/app/starbridge.json"]
+CMD ["node", "dist/cli.js", "--config", "/app/yukinobridge.json"]

@@ -10,7 +10,7 @@ test('webhooks send stable delivery IDs, HMAC and process quick replies', async 
   let body = '', hmac: string | undefined, delivery: string | undefined;
   const receiver = createServer(async (req, res) => {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
-    body = Buffer.concat(chunks).toString(); hmac = req.headers['x-signature'] as string; delivery = req.headers['x-starbridge-delivery'] as string;
+    body = Buffer.concat(chunks).toString(); hmac = req.headers['x-signature'] as string; delivery = req.headers['x-yukinobridge-delivery'] as string;
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify(JSON.parse(body).post_type === 'message' ? { reply: 'quick reply' } : {}));
   });

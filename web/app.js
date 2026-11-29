@@ -3,14 +3,22 @@ const $ = id => document.getElementById(id);
 let token = '', currentView = 'overview', summary, streamAbort, refreshTimer, loggedIn = false;
 let recent = [];
 let pluginSignature = '';
-const labels = { overview: '运行概览', events: '事件流', actions: '动作调试', plugins: '插件管理', audit: '调用审计', logs: '运行日志', deliveries: '失败投递' };
+let noticeTimer;
+const labels = { overview: '概览', accounts: 'QQ 登录', events: '事件', actions: '动作', plugins: '插件', audit: '审计', logs: '日志', deliveries: '失败投递' };
 const number = n => Number(n ?? 0).toLocaleString('zh-CN');
 const time = n => new Date(n).toLocaleTimeString('zh-CN', { hour12: false });
 function element(tag, className, text) {
   const el = document.createElement(tag); if (className) el.className = className;
   if (text !== undefined) el.textContent = text; return el;
 }
-function notice(message, bad = false) { $('notice').textContent = message; $('notice').className = `notice${bad ? ' bad' : ''}`; }
+function notice(message, bad = false) {
+  clearTimeout(noticeTimer);
+  const target = $('notice'), dismiss = element('button', 'notice-dismiss', '×');
+  dismiss.type = 'button'; dismiss.setAttribute('aria-label', '关闭提示');
+  dismiss.addEventListener('click', () => target.classList.add('hidden'));
+  target.replaceChildren(element('span', '', message), dismiss); target.className = `notice${bad ? ' bad' : ''}`;
+  if (!bad) noticeTimer = setTimeout(() => target.classList.add('hidden'), 3000);
+}
 async function api(path, data, signal) {
   const response = await fetch(path, { method: data === undefined ? 'GET' : 'POST',
     headers: { Authorization: `Bearer ${token}`, ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
@@ -33,10 +41,25 @@ function selectOptions(id, bots, all = false) {
 }
 function card(bot) {
   const el = element('article', 'bot-card'); const top = element('div', 'card-top');
-  top.append(element('div', 'avatar', bot.id.slice(0, 2).toUpperCase()), element('span', `badge${bot.connected ? '' : ' off'}`, bot.connected ? '传输已连接' : '等待连接'));
-  el.append(top, element('h3', '', bot.id), element('p', '', `QQ ${bot.selfId} · ${bot.kind === 'mock' ? '本地模拟 / 无真实 QQ' : bot.kind}`));
-  const meta = element('div', 'card-meta'); meta.append(element('span', '', `队列 ${bot.queuedActions}`), element('span', '', `执行中 ${bot.runningActions}`), element('span', '', `待消费 ${bot.queuedEvents}`));
-  el.append(meta); if (bot.lastError) el.append(element('p', 'error', bot.lastError)); return el;
+  const identity = element('div', 'account-id'), name = element('div');
+  name.append(element('h3', '', bot.id), element('p', '', `${bot.selfId} · ${bot.kind === 'mock' ? '模拟' : bot.kind}`));
+  identity.append(element('div', 'avatar', bot.id.slice(0, 2).toUpperCase()), name);
+  const state = bot.kind === 'qq' ? authLabels[bot.loginState] ?? bot.loginState ?? '未知' : bot.connected ? '已连接' : '未连接';
+  top.append(identity, element('span', `badge${bot.connected ? '' : ' off'}`, state)); el.append(top);
+  const meta = element('div', 'card-meta'); meta.append(element('span', '', `排队 ${bot.queuedActions}`), element('span', '', `执行 ${bot.runningActions}`), element('span', '', `事件 ${bot.queuedEvents}`));
+  el.append(meta);
+  if (bot.kind === 'qq') {
+    if (bot.protection) {
+      const status = [];
+      if (bot.protection.blocked) status.push(`拦截 ${number(bot.protection.blocked)}`);
+      if (bot.protection.cooldownRemainingMs > 0) status.push(`冷却 ${Math.ceil(bot.protection.cooldownRemainingMs / 1000)}s`);
+      if (bot.protection.autoLoginPaused) status.push('自动登录已暂停');
+      if (status.length) el.append(element('p', 'protection-state', status.join(' · ')));
+    }
+    const button = element('button', 'secondary', '登录管理');
+    button.addEventListener('click', run(async () => { await showView('accounts'); $('auth-bot').value = bot.id; await refreshAuth(); })); el.append(button);
+  }
+  if (bot.lastError) el.append(element('p', 'error', bot.lastError)); return el;
 }
 function eventRow(item, detailed = false) {
   const event = item.event; const row = element(detailed ? 'details' : 'div', 'event-row');
@@ -46,22 +69,30 @@ function eventRow(item, detailed = false) {
   head.append(element('div', 'event-preview', preview || 'OneBot 事件')); row.append(head);
   if (detailed) row.append(element('pre', '', JSON.stringify(item, null, 2))); return row;
 }
-function empty(target, text = '暂时没有记录') { $(target).replaceChildren(element('p', 'empty', text)); }
-function renderRecent() { recent.length ? $('recent-events').replaceChildren(...recent.slice(0, 8).map(v => eventRow(v))) : empty('recent-events', '连接后，收到的第一条事件会出现在这里'); }
+function empty(target, text = '暂无记录') { $(target).replaceChildren(element('p', 'empty', text)); }
+function renderRecent() { recent.length ? $('recent-events').replaceChildren(...recent.slice(0, 8).map(v => eventRow(v))) : empty('recent-events', '暂无事件'); }
 function renderPlugins() {
   const signature = JSON.stringify(summary.plugins);
   if (pluginSignature === signature) return;
   pluginSignature = signature;
   $('plugin-list').replaceChildren(...summary.plugins.map(plugin => {
     const card = element('article', 'plugin-card');
-    card.append(element('span', `badge${plugin.enabled ? '' : ' off'}`, plugin.enabled ? '已启用' : '已停用'), element('h3', '', plugin.name), element('p', '', `${plugin.id} · v${plugin.version}`), element('p', '', `命令：${plugin.commands.map(n => `/${n}`).join('  ') || '无'}`), element('p', '', `异常 ${plugin.errors} 次 · SDK 权限：${plugin.allowActions.join(', ') || '无'}`));
+    const head = element('div', 'card-top'), name = element('div');
+    name.append(element('h3', '', plugin.name), element('p', 'plugin-version', `${plugin.id} · ${plugin.version}`));
+    head.append(name, element('span', `badge${plugin.enabled ? '' : ' off'}`, plugin.enabled ? '已启用' : '已停用'));
+    card.append(head);
+    if (plugin.commands.length) card.append(element('p', '', plugin.commands.map(n => `/${n}`).join('  ')));
+    if (plugin.errors) card.append(element('p', 'error', `异常 ${number(plugin.errors)}`));
+    const permissions = element('details', 'plugin-permissions');
+    permissions.append(element('summary', '', '权限'), element('p', '', plugin.allowActions.join(', ') || '无'));
+    card.append(permissions);
     if (plugin.lastError) card.append(element('p', 'error', plugin.lastError));
     const actions = element('div', 'plugin-actions');
-    for (const [action, label] of [[plugin.enabled ? 'disable' : 'enable', plugin.enabled ? '停用插件' : '启用插件'], ...(plugin.reloadable ? [['reload', '重新加载']] : [])]) {
+    for (const [action, label] of [[plugin.enabled ? 'disable' : 'enable', plugin.enabled ? '停用' : '启用'], ...(plugin.reloadable ? [['reload', '重载']] : [])]) {
       const button = element('button', 'secondary', label);
       button.addEventListener('click', run(async () => {
         button.disabled = true;
-        try { await json(`/admin/plugins/${encodeURIComponent(plugin.id)}/${action}`, {}); await refresh(); notice(`${plugin.name}：${label}成功`); }
+        try { await json(`/admin/plugins/${encodeURIComponent(plugin.id)}/${action}`, {}); await refresh(); notice(`${plugin.name} · ${label}`); }
         finally { button.disabled = false; }
       })); actions.append(button);
     }
@@ -72,14 +103,18 @@ async function refresh() {
   summary = await json('/admin/summary');
   $('stat-online').textContent = `${summary.bots.filter(b => b.connected).length} / ${summary.bots.length}`;
   $('stat-events').textContent = number(summary.stats.events); $('stat-actions').textContent = number(summary.stats.actions);
-  $('stat-failures').textContent = `${number(summary.stats.failures)} 次失败`;
+  $('stat-failures').textContent = `失败 ${number(summary.stats.failures)}`;
   const seconds = Math.floor(summary.uptimeMs / 1000); $('stat-uptime').textContent = seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`;
   $('stat-memory').textContent = `${summary.memoryMb} MB · ${summary.node}`;
-  $('account-count').textContent = `${summary.bots.length} ACCOUNTS`;
+  $('account-count').textContent = number(summary.bots.length);
   $('bots').replaceChildren(...summary.bots.map(card));
   selectOptions('action-bot', summary.bots); selectOptions('events-bot', summary.bots, true);
   const demos = summary.bots.filter(b => b.kind === 'mock'); selectOptions('demo-bot', demos);
   $('demo-form').querySelector('button').disabled = demos.length === 0;
+  $('demo-form').closest('.playground').classList.toggle('hidden', demos.length === 0);
+  const natives = summary.bots.filter(b => b.kind === 'qq'); selectOptions('auth-bot', natives);
+  for (const id of ['auth-login', 'auth-logout', 'auth-restart', 'auth-refresh']) $(id).disabled = natives.length === 0;
+  if (currentView === 'accounts') await refreshAuth();
   if (currentView === 'plugins') renderPlugins();
 }
 async function queryEvents(ascending = false) {
@@ -100,19 +135,23 @@ async function audit() {
 async function logs() { $('log-list').textContent = (await json('/admin/logs')).map(v => `${v.time}  ${v.level.toUpperCase()}  ${v.message}${v.details ? `  ${JSON.stringify(v.details)}` : ''}`).join('\n') || '暂无日志'; }
 async function deliveries() {
   const items = await json('/admin/dead-letters');
-  if (!items.length) { empty('delivery-list', '没有失败投递'); return; }
+  if (!items.length) { empty('delivery-list', '暂无失败投递'); return; }
   $('delivery-list').replaceChildren(...items.map(item => {
-    const row = element('div', 'delivery-item'); row.append(element('p', '', `#${item.id} · ${item.target_id} · ${item.bot_id} · 已尝试 ${item.attempts} 次`), element('p', 'error', item.last_error));
-    const button = element('button', 'secondary', '重新投递 ↗'); button.addEventListener('click', run(async () => { await json(`/admin/dead-letters/${item.id}/retry`, {}); await deliveries(); notice('已重新加入投递队列'); })); row.append(button); return row;
+    const row = element('div', 'delivery-item'); row.append(element('p', '', `#${item.id} · ${item.target_id} · ${item.bot_id} · 重试 ${item.attempts}`), element('p', 'error', item.last_error));
+    const button = element('button', 'secondary', '重试'); button.addEventListener('click', run(async () => { await json(`/admin/dead-letters/${item.id}/retry`, {}); await deliveries(); notice('已加入队列'); })); row.append(button); return row;
   }));
 }
 async function showView(name) {
   if (!labels[name]) return;
   currentView = name;
   document.querySelectorAll('.view').forEach(el => el.classList.toggle('hidden', el.id !== `view-${name}`));
-  document.querySelectorAll('.nav').forEach(el => el.classList.toggle('active', el.dataset.view === name));
-  $('breadcrumb').textContent = labels[name];
+  document.querySelectorAll('.nav').forEach(el => {
+    const active = el.dataset.view === name; el.classList.toggle('active', active);
+    if (active) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current');
+  });
+  document.title = name === 'overview' ? 'YukinoBridge' : `${labels[name]} · YukinoBridge`;
   if (name === 'events') await queryEvents();
+  if (name === 'accounts') await refreshAuth();
   if (name === 'plugins') { await refresh(); renderPlugins(); }
   if (name === 'audit') await audit();
   if (name === 'logs') await logs();
@@ -122,7 +161,7 @@ async function connectStream() {
   streamAbort?.abort(); const controller = new AbortController(); streamAbort = controller;
   try {
     const response = await api('/admin/stream', undefined, controller.signal);
-    $('connection-dot').classList.remove('off'); $('connection-text').textContent = '事件流已连接';
+    $('connection-dot').classList.remove('off'); $('connection-text').textContent = '已连接';
     const reader = response.body.getReader(), decoder = new TextDecoder(); let pending = '';
     for (;;) {
       const { value, done } = await reader.read(); if (done) break; pending += decoder.decode(value, { stream: true });
@@ -138,8 +177,8 @@ async function connectStream() {
         }
       }
     }
-  } catch (error) { if (!controller.signal.aborted) notice(`实时事件流中断：${error.message}。可手动刷新；历史事件已持久化。`, true); }
-  if (!controller.signal.aborted) { $('connection-dot').classList.add('off'); $('connection-text').textContent = '事件流已中断'; }
+  } catch (error) { if (!controller.signal.aborted) notice(`事件流中断：${error.message}`, true); }
+  if (!controller.signal.aborted) { $('connection-dot').classList.add('off'); $('connection-text').textContent = '已断开'; }
 }
 $('login-form').addEventListener('submit', async event => {
   event.preventDefault(); const button = $('login-form').querySelector('button'); button.disabled = true;
@@ -151,15 +190,63 @@ $('login-form').addEventListener('submit', async event => {
   } catch (error) { $('login-error').textContent = error.message; token = ''; }
   finally { button.disabled = false; }
 });
-$('logout').addEventListener('click', () => { loggedIn = false; clearInterval(refreshTimer); streamAbort?.abort(); token = ''; $('app').classList.add('hidden'); $('login').classList.remove('hidden'); });
+$('logout').addEventListener('click', () => { loggedIn = false; clearInterval(refreshTimer); clearTimeout(noticeTimer); streamAbort?.abort(); token = ''; clearAuth(); $('notice').classList.add('hidden'); $('app').classList.add('hidden'); $('login').classList.remove('hidden'); $('token').focus(); });
 document.querySelectorAll('[data-view]').forEach(el => el.addEventListener('click', run(() => showView(el.dataset.view))));
 document.querySelectorAll('[data-goto]').forEach(el => el.addEventListener('click', run(() => showView(el.dataset.goto))));
-$('refresh').addEventListener('click', run(async () => { await refresh(); recent = await json('/admin/events?limit=8'); renderRecent(); if (streamAbort?.signal.aborted === false) streamAbort.abort(); void connectStream(); notice('状态已更新'); }));
+$('refresh').addEventListener('click', run(async () => { await refresh(); recent = await json('/admin/events?limit=8'); renderRecent(); if (streamAbort?.signal.aborted === false) streamAbort.abort(); void connectStream(); notice('已刷新'); }));
 $('events-refresh').addEventListener('click', run(() => queryEvents())); $('events-query').addEventListener('click', run(() => queryEvents(true)));
 for (const id of ['events-bot', 'events-type']) $(id).addEventListener('change', run(() => queryEvents()));
 $('audit-refresh').addEventListener('click', run(audit)); $('logs-refresh').addEventListener('click', run(logs)); $('deliveries-refresh').addEventListener('click', run(deliveries));
 $('demo-form').addEventListener('submit', run(async event => {
-  event.preventDefault(); await json('/admin/demo-message', { botId: $('demo-bot').value, text: $('demo-text').value }); await refresh(); notice('演示消息已进入事件管线');
+  event.preventDefault(); await json('/admin/demo-message', { botId: $('demo-bot').value, text: $('demo-text').value }); await refresh(); notice('已发送');
+}));
+const authLabels = { stopped: '已停止', offline: '未登录', connecting: '连接中', qr: '等待扫码', confirm: '等待确认',
+  online: '已登录', expired: '二维码过期', canceled: '已取消', captcha: '滑块验证', sms: '短信验证',
+  device: '设备验证', failed: '登录失败', wrong_account: '账号不匹配',
+  reconnecting: '重连中', login_required: '需要登录', crashed: '驱动已退出', session_error: '会话保存失败' };
+const authHints = { online: '已登录', qr: '使用配置账号扫码', confirm: '请在手机确认', expired: '请重新扫码', canceled: '请重新扫码',
+  captcha: '完成滑块验证', sms: '输入短信验证码', device: '完成设备验证', wrong_account: '请重启后使用配置账号登录',
+  login_required: '请重新登录', failed: '请重试', connecting: '连接中', reconnecting: '重连中', session_error: '检查服务端日志' };
+let authGeneration = 0;
+function clearAuth() {
+  authGeneration++; $('auth-qr').removeAttribute('src'); $('auth-qr').classList.add('hidden'); $('auth-hint').textContent = '暂无二维码';
+  $('auth-verification').classList.add('hidden'); $('auth-link').removeAttribute('href');
+  $('auth-captcha-form').classList.add('hidden'); $('auth-sms-form').classList.add('hidden');
+  for (const id of ['auth-ticket', 'auth-randstr', 'auth-sms']) $(id).value = '';
+}
+async function refreshAuth() {
+  const bot = $('auth-bot').value; if (!bot) { clearAuth(); $('auth-state').textContent = '未配置账号'; return; }
+  const generation = ++authGeneration;
+  const result = await json(`/admin/bots/${encodeURIComponent(bot)}/auth`);
+  if (generation !== authGeneration || !token || $('auth-bot').value !== bot) return;
+  $('auth-state').textContent = authLabels[result.state] ?? result.state;
+  $('auth-hint').textContent = authHints[result.state] ?? '点击「扫码登录」';
+  const qr = typeof result.qrImage === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(result.qrImage) && ['qr', 'confirm'].includes(result.state);
+  $('auth-qr').classList.toggle('hidden', !qr);
+  if (qr) $('auth-qr').src = result.qrImage; else $('auth-qr').removeAttribute('src');
+  let link;
+  try { const url = new URL(result.url); if (['https:', 'http:'].includes(url.protocol)) link = url.href; } catch { /* no validation URL */ }
+  $('auth-verification').classList.toggle('hidden', !link || !['captcha', 'device', 'sms'].includes(result.state));
+  if (link) $('auth-link').href = link; else $('auth-link').removeAttribute('href');
+  $('auth-captcha-form').classList.toggle('hidden', result.state !== 'captcha');
+  $('auth-sms-form').classList.toggle('hidden', result.state !== 'sms');
+}
+async function manageAuth(operation, data = {}) {
+  const bot = $('auth-bot').value; if (!bot) throw new Error('请先配置 QQ 原生账号');
+  await json(`/admin/bots/${encodeURIComponent(bot)}/auth/${operation}`, data); await refreshAuth(); await refresh();
+}
+$('auth-bot').addEventListener('change', run(async () => { clearAuth(); await refreshAuth(); }));
+$('auth-refresh').addEventListener('click', run(refreshAuth));
+for (const operation of ['login', 'logout', 'restart']) $('auth-' + operation).addEventListener('click', run(async event => {
+  const button = event.currentTarget; button.disabled = true;
+  try { await manageAuth(operation); } finally { button.disabled = false; }
+}));
+$('auth-captcha-form').addEventListener('submit', run(async event => {
+  event.preventDefault(); const ticket = $('auth-ticket').value.trim(), randstr = $('auth-randstr').value.trim();
+  $('auth-ticket').value = ''; $('auth-randstr').value = ''; await manageAuth('captcha', { ticket, randstr });
+}));
+$('auth-sms-form').addEventListener('submit', run(async event => {
+  event.preventDefault(); const code = $('auth-sms').value.trim(); $('auth-sms').value = ''; await manageAuth('sms', { code });
 }));
 $('action-form').addEventListener('submit', run(async event => {
   event.preventDefault(); const button = $('action-form').querySelector('button'); button.disabled = true;

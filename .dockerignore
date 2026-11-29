@@ -4,6 +4,7 @@ data
 artifacts
 .git
 .env
+yukinobridge.json
 starbridge.json
 test
 *.log

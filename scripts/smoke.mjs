@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { configSchema } from 'starbridge/config';
-import { StarbridgeServer } from 'starbridge/server';
+import { configSchema } from 'yukinobridge/config';
+import { YukinoBridgeServer } from 'yukinobridge/server';
 import { Logger } from '../dist/log.js';
 
 const apiToken = 'compiled-smoke-api-token-local-only';
 const adminToken = 'compiled-smoke-admin-token-local-only';
-const server = new StarbridgeServer(configSchema.parse({
+const server = new YukinoBridgeServer(configSchema.parse({
   port: 0, database: ':memory:', apiToken, adminToken,
   bots: [{ id: 'smoke', selfId: 10000, type: 'mock' }],
   plugins: [{ path: './examples/plugins/welcome.mjs', allowActions: ['send_private_msg', 'send_group_msg'] }],

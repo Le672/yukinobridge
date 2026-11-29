@@ -8,6 +8,7 @@ import type { Config } from './config.js';
 import { Runtime } from './runtime.js';
 import { MockDriver } from './drivers/mock.js';
 import { WebSocketDriver } from './drivers/websocket.js';
+import { QqDriver, QQ_AUTH_OPERATIONS } from './drivers/qq.js';
 import { bearer, boundedInteger, RateLimiter, safeError, secureEqual, signature } from './util.js';
 import { BotError, coerceParams, failed, ok, requestSchema } from './protocol.js';
 import type { Params, OneBotEvent } from './protocol.js';
@@ -24,7 +25,7 @@ const STATIC: Record<string, { file: string; type: string }> = {
   '/favicon.svg': { file: 'favicon.svg', type: 'image/svg+xml' },
 };
 
-export class StarbridgeServer {
+export class YukinoBridgeServer {
   readonly runtime: Runtime; readonly server: Server;
   private readonly wss: WebSocketServer;
   private readonly peers = new Set<Peer>();
@@ -125,7 +126,7 @@ export class StarbridgeServer {
     this.headers(res);
     if (this.stopping) throw new HttpError(503, '正在关闭');
     const url = new URL(req.url ?? '/', 'http://localhost'); const path = url.pathname;
-    if (req.method === 'GET' && path === '/healthz') { this.json(res, 200, { status: 'ok', service: 'starbridge', version: '0.1.0' }); return; }
+    if (req.method === 'GET' && path === '/healthz') { this.json(res, 200, { status: 'ok', service: 'yukinobridge', version: '0.1.0' }); return; }
     if (req.method === 'GET' && STATIC[path]) {
       const entry = STATIC[path]; const data = await readFile(new URL(`../web/${entry.file}`, import.meta.url));
       res.writeHead(200, { 'Content-Type': entry.type }); res.end(data); return;
@@ -176,6 +177,12 @@ export class StarbridgeServer {
     const path = url.pathname;
     if (req.method === 'GET') {
       if (path === '/admin/summary') { this.json(res, 200, this.runtime.summary()); return; }
+      const auth = /^\/admin\/bots\/([\w-]+)\/auth$/.exec(path);
+      if (auth) {
+        const driver = this.runtime.drivers.get(auth[1]!);
+        if (!(driver instanceof QqDriver)) throw new HttpError(400, '该账号不是 QQ 原生驱动');
+        this.json(res, 200, await driver.manage('status')); return;
+      }
       if (path === '/admin/events') {
         const botId = url.searchParams.get('botId') ?? undefined;
         this.json(res, 200, this.runtime.store.events({ botId, after: boundedInteger(url.searchParams.get('after'), 0, Number.MAX_SAFE_INTEGER),
@@ -193,6 +200,14 @@ export class StarbridgeServer {
     }
     if (req.method === 'POST') {
       const body = this.requireObject(this.parseJson(await this.body(req)));
+      const auth = /^\/admin\/bots\/([\w-]+)\/auth\/(login|logout|captcha|sms|restart)$/.exec(path);
+      if (auth) {
+        const driver = this.runtime.drivers.get(auth[1]!);
+        if (!(driver instanceof QqDriver)) throw new HttpError(400, '该账号不是 QQ 原生驱动');
+        const operation = QQ_AUTH_OPERATIONS.find(value => value === auth[2])!;
+        // Authentication inputs never pass through action auditing or event persistence.
+        this.json(res, 200, await driver.manage(operation, body)); return;
+      }
       if (path === '/admin/action') {
         if (typeof body.botId !== 'string') throw new HttpError(400, '缺少 botId');
         this.json(res, 200, await this.runtime.call(body.botId, body.request, 'admin')); return;
@@ -276,7 +291,7 @@ export class StarbridgeServer {
       peer.alive = false; peer.socket.ping();
       if (peer.role !== 'API') this.send(peer, { time: Math.floor(Date.now() / 1000), self_id: this.runtime.drivers.get(peer.botId)!.selfId,
         post_type: 'meta_event', meta_event_type: 'heartbeat', interval: this.config.heartbeatMs,
-        status: { good: true, starbridge_transport_connected: this.runtime.drivers.get(peer.botId)!.status().connected } });
+        status: { good: true, yukinobridge_transport_connected: this.runtime.drivers.get(peer.botId)!.status().connected } });
     }
     for (const res of this.streams) res.write(': heartbeat\n\n');
   }
@@ -284,7 +299,7 @@ export class StarbridgeServer {
     if (this.stopping) return;
     const ws = new WebSocket(client.url, { headers: { Authorization: `Bearer ${client.token}`,
       'X-Self-ID': String(this.runtime.drivers.get(client.botId)!.selfId), 'X-Client-Role': client.role,
-      'User-Agent': 'OneBot/11 Starbridge/0.1.0' }, maxPayload: this.config.maxBodyBytes,
+      'User-Agent': 'OneBot/11 YukinoBridge/0.1.0' }, maxPayload: this.config.maxBodyBytes,
       handshakeTimeout: this.config.actionTimeoutMs, perMessageDeflate: false });
     this.reverseSockets.set(client.id, ws);
     ws.on('open', () => { attempt = 0; this.addPeer(ws, client.botId, client.role); });

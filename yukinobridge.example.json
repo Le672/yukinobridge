@@ -1,9 +1,9 @@
 {
   "host": "127.0.0.1",
   "port": 5700,
-  "apiToken": "env:STARBRIDGE_API_TOKEN",
-  "adminToken": "env:STARBRIDGE_ADMIN_TOKEN",
-  "database": "./data/starbridge.sqlite",
+  "apiToken": "env:YUKINOBRIDGE_API_TOKEN",
+  "adminToken": "env:YUKINOBRIDGE_ADMIN_TOKEN",
+  "database": "./data/yukinobridge.sqlite",
   "owners": [],
   "actionTimeoutMs": 15000,
   "maxConcurrentActions": 16,

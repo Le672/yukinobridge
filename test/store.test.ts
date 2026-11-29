@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { sample, temporaryDirectory } from './helpers.js';
 
 test('events, account-isolated cursors, messages and KV survive reopen', async t => {
-  const folder = await temporaryDirectory('starbridge-store-');
+  const folder = await temporaryDirectory('yukinobridge-store-');
   const file = join(folder, 'store.sqlite'); let store = new Store(file);
   const first = store.append('alpha', sample(), []); store.append('beta', sample({ self_id: 2 }), []);
   const third = store.append('alpha', sample({ message_id: 3 }), []);
@@ -33,7 +33,7 @@ test('event and outbox append roll back atomically', t => {
   assert.equal(store.events().length, 0); assert.equal(store.dueDeliveries().length, 0);
 });
 test('future database schemas are refused without rewriting their version', async t => {
-  const folder = await temporaryDirectory('starbridge-future-');
+  const folder = await temporaryDirectory('yukinobridge-future-');
   t.after(() => rm(folder, { recursive: true, force: true })); const path = join(folder, 'db.sqlite');
   const future = new DatabaseSync(path); future.exec('PRAGMA user_version=2'); future.close();
   assert.throws(() => new Store(path), /数据库版本/);

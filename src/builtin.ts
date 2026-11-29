@@ -4,10 +4,10 @@ import { segment } from './protocol.js';
 
 export function builtin(manager: PluginManager) {
   return definePlugin({ id: 'essentials', name: '基础命令', version: '0.1.0', setup(ctx) {
-    ctx.command('ping', '检查机器人是否响应', async c => { await c.reply([segment.text('pong · 星桥在线')]); });
+    ctx.command('ping', '检查机器人是否响应', async c => { await c.reply([segment.text('pong · YukinoBridge 在线')]); });
     ctx.command('help', '列出可用命令', async c => {
       const lines = manager.commands().filter(v => !v.ownerOnly || c.isOwner).map(v => `/${v.name}  ${v.description}`);
-      await c.reply([segment.text(`星桥 Starbridge\n${lines.join('\n')}`)]);
+      await c.reply([segment.text(`YukinoBridge\n${lines.join('\n')}`)]);
     });
     ctx.command('echo', '原样回复纯文本', async c => {
       if (c.text) await c.reply([segment.text(c.text.slice(0, 2000))]);

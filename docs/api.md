@@ -8,9 +8,9 @@
 
 | 动作 | params | data |
 | --- | --- | --- |
-| `starbridge.get_runtime` | `{}` | 星桥运行状态、连接、统计、插件元数据 |
-| `starbridge.get_events` | `{ after?: number, limit?: number }` | 当前账号事件；按 ID 升序；默认 100、最多 500 |
-| `starbridge.get_capabilities` | `{}` | 标准动作目录、已知扩展目录及透明转发标志；不是能力探测结果 |
+| `yukinobridge.get_runtime` | `{}` | YukinoBridge 运行状态、连接、统计、插件元数据 |
+| `yukinobridge.get_events` | `{ after?: number, limit?: number }` | 当前账号事件；按 ID 升序；默认 100、最多 500 |
+| `yukinobridge.get_capabilities` | `{}` | 标准/扩展目录、透明转发标志；原生 QQ 另返回 `implementedActions`、`outgoingSegments`、`backend`、`realAccountVerified`，映射清单不代表真实账号已验收 |
 | `plugin.<id>.<name>` | 插件自定义 | 插件返回值 |
 | `.handle_quick_operation` | `{ context: <event>, operation: {...} }` | `null`；错误以失败返回 |
 
@@ -25,7 +25,13 @@
 | 方法 | 路径 | 描述 |
 | --- | --- | --- |
 | GET | `/healthz` | 无鉴权的进程存活探针，不是 QQ 就绪探针 |
-| GET | `/admin/summary` | 状态和统计，不含配置令牌 |
+| GET | `/admin/summary` | 状态和统计，不含配置令牌；原生账号的 `protection` 含拦截计数、写操作状态及冷却/自动登录暂停状态 |
+| GET | `/admin/bots/<id>/auth` | 仅原生 QQ：登录状态，以及当前二维码或验证链接 |
+| POST | `/admin/bots/<id>/auth/login` | 仅原生 QQ：`{}` 发起扫码/已有会话登录，或 `{ password }` 提交 SDK 密码登录；受登录冷却和单一验证流程限制 |
+| POST | `/admin/bots/<id>/auth/logout` | 仅原生 QQ：`{}` 退出登录，不删除本地会话 |
+| POST | `/admin/bots/<id>/auth/captcha` | 仅原生 QQ：`{ ticket, randstr }`，必须处于滑块验证状态 |
+| POST | `/admin/bots/<id>/auth/sms` | 仅原生 QQ：`{ code }`，必须处于短信验证状态 |
+| POST | `/admin/bots/<id>/auth/restart` | 仅原生 QQ：`{}` 重启桥接进程；失败后按 `reconnectMs` 继续恢复 |
 | GET | `/admin/events` | `botId`、`postType`、`after`、`limit`、`order=asc`；默认倒序 |
 | GET | `/admin/stream` | SSE；id 为数据库事件 ID，不自动处理 Last-Event-ID；断线请查询事件接口补拉 |
 | POST | `/admin/action` | `{ botId, request: { action, params?, echo? } }` |
@@ -45,6 +51,7 @@
 | type | 附加字段 | 说明 |
 | --- | --- | --- |
 | `mock` | `nickname?` | 本地内存好友/群/消息，不登录 QQ |
+| `qq` | `assemblyPath?, dataDirectory?, sessionKeyEnv?, autoLogin?, mediaRoots?, maxMediaBytes?, reconnectMs?, protection?` | 本地 .NET 进程调用固定版 Lagrange.Core；默认手动登录与写操作保护，详见 [原生 QQ 接入](native-qq.md) |
 | `ws` | `url, token, reconnectMs?` | 主动连接上游 Universal WS；指数退避与抖动，上限 30 秒 |
 | `reverse-ws` | `token` | 接收 `/upstream/<id>`；令牌 + X-Self-ID + Universal 角色 |
 | `http` | `url, token, eventToken, secret?` | 调用 `<url>/<action>`；事件 POST `/upstream/<id>/events` |
@@ -58,7 +65,7 @@ HTTP 模式的 `connected` 表示最近一次动作 HTTP 交互成功，不自�
 | --- | --- |
 | `host` / `port` | `127.0.0.1` / `5700`，测试可使用 `0` 自动端口 |
 | `allowRemote` | `false`，监听非回环 IP 必须显式开启 |
-| `database` | `./data/starbridge.sqlite` |
+| `database` | `./data/yukinobridge.sqlite` |
 | `actionTimeoutMs` | `15000` |
 | `maxBodyBytes` | `2097152`，同时限制 WS 单帧与 HTTP 上游响应 |
 | `maxConcurrentActions` | 每账号 `16` |

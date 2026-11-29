@@ -7,8 +7,27 @@ const remoteUrl = (protocols: string[]) => z.string().url().refine(v => {
   const u = new URL(v); return protocols.includes(u.protocol) && !u.username && !u.password && !u.hash;
 }, 'URL 协议不受支持，或包含凭据/片段');
 const common = { id: z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/), selfId: z.number().int().positive().safe() };
+export const qqProtectionDefaults = {
+  actionIntervalMs: 1000, peerIntervalMs: 3000, maxActionsPerMinute: 30,
+  duplicateWindowMs: 60000, failureCooldownMs: 30000, loginCooldownMs: 60000,
+};
+const qqProtectionSchema = z.object({
+  actionIntervalMs: z.number().int().min(0).max(60000).default(qqProtectionDefaults.actionIntervalMs),
+  peerIntervalMs: z.number().int().min(0).max(60000).default(qqProtectionDefaults.peerIntervalMs),
+  maxActionsPerMinute: z.number().int().min(1).max(6000).default(qqProtectionDefaults.maxActionsPerMinute),
+  duplicateWindowMs: z.number().int().min(0).max(600000).default(qqProtectionDefaults.duplicateWindowMs),
+  failureCooldownMs: z.number().int().min(0).max(600000).default(qqProtectionDefaults.failureCooldownMs),
+  loginCooldownMs: z.number().int().min(1000).max(600000).default(qqProtectionDefaults.loginCooldownMs),
+}).strict();
+export type QqProtectionConfig = z.infer<typeof qqProtectionSchema>;
 const botSchema = z.discriminatedUnion('type', [
-  z.object({ ...common, type: z.literal('mock'), nickname: z.string().default('星桥演示账号') }).strict(),
+  z.object({ ...common, type: z.literal('mock'), nickname: z.string().default('YukinoBridge 演示账号') }).strict(),
+  z.object({ ...common, type: z.literal('qq'), assemblyPath: z.string().min(1).optional(),
+    dataDirectory: z.string().min(1).default('./data/accounts'), sessionKeyEnv: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).default('YUKINOBRIDGE_SESSION_KEY'),
+    autoLogin: z.boolean().default(false), mediaRoots: z.array(z.string().min(1)).max(32).default(['./data/media']),
+    maxMediaBytes: z.number().int().min(1024).max(512 * 1024 * 1024).default(64 * 1024 * 1024),
+    reconnectMs: z.number().int().min(1000).max(60000).default(5000),
+    protection: qqProtectionSchema.default(qqProtectionDefaults) }).strict(),
   z.object({ ...common, type: z.literal('ws'), url: remoteUrl(['ws:', 'wss:']), token: credential,
     reconnectMs: z.number().int().min(100).max(60000).default(1000) }).strict(),
   z.object({ ...common, type: z.literal('reverse-ws'), token: credential }).strict(),
@@ -21,7 +40,7 @@ export const configSchema = z.object({
   host: z.string().default('127.0.0.1'), port: z.number().int().min(0).max(65535).default(5700),
   apiToken: credential, adminToken: credential,
   allowRemote: z.boolean().default(false),
-  database: z.string().default('./data/starbridge.sqlite'),
+  database: z.string().default('./data/yukinobridge.sqlite'),
   actionTimeoutMs: z.number().int().min(50).max(300000).default(15000),
   maxBodyBytes: z.number().int().min(1024).max(64 * 1024 * 1024).default(2 * 1024 * 1024),
   maxConcurrentActions: z.number().int().min(1).max(512).default(16),

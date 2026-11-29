@@ -1,8 +1,8 @@
-# 星桥 Starbridge
+# YukinoBridge
 
 面向 QQ 的多账号 OneBot 11 运行时与机器人开发框架。TypeScript + Node.js 原生 HTTP + WebSocket + SQLite，附本地管理控制台、插件 SDK 和集成测试。
 
-**当前为 0.1.0，可运行的框架基础版本，不是已完成 QQ 原生接入的替代品。** 真实 QQ 登录、底层收发、媒体上传和群管理由外部 OneBot 协议端提供。本项目实现连接管理、透明动作转发、应用开发与可靠性设施。没有 QQ 客户端注入代码、独立 QQ 协议栈或真实账号端到端验收；不能据此宣称已经与 LLBot / NapCat / SnowLuma 全面平齐或超越。详见 [功能与证据矩阵](docs/parity.md)。
+**当前为 0.1.0 开发中的框架基础版本。** 工作区新增基于 `Lagrange.Core/2.1.3` 的实验性 QQ 原生驱动，通过本地 .NET 子进程映射登录、消息、媒体与部分群管理；也可连接已有 OneBot 协议端。原生路径已通过离线集成与自检，尚未完成真实账号端到端验收。没有 QQ 客户端注入代码或独立编写的 QQ 协议栈。详见 [原生 QQ 接入](docs/native-qq.md) 和 [功能与证据矩阵](docs/parity.md)。
 
 ## 立即运行
 
@@ -17,12 +17,20 @@ macOS / Linux 使用 `npm` 即可。Windows PowerShell 如果禁止 `.ps1` 脚�
 
 打开 `http://127.0.0.1:5700`，用终端打印的**管理令牌**登录。演示账号可以模拟接收 `/ping`、`/help`、`/echo 内容`、`/count`，并在控制台查看插件回复。演示不会登录或发送到真实 QQ。
 
-演示令牌每次启动随机生成，不写入配置。可设置 `STARBRIDGE_ADMIN_TOKEN` 和 `STARBRIDGE_API_TOKEN` 固定令牌。两者均至少 16 字符且必须不同。
+演示令牌每次启动随机生成，不写入配置。可设置 `YUKINOBRIDGE_ADMIN_TOKEN` 和 `YUKINOBRIDGE_API_TOKEN` 固定令牌。两者均至少 16 字符且必须不同。
+
+项目已更名为 YukinoBridge。旧部署升级时请按 [更名迁移说明](docs/renaming.md) 调整配置文件、环境变量、API 前缀和数据路径；会话加密密钥应继续使用原值。
+
+## 下载发行包
+
+[GitHub Releases](https://github.com/Le672/yukinobridge/releases) 提供包含编译产物和生产依赖的 ZIP / tar.gz 运行包。安装 Node.js 24.2+ 后，解压并执行 `node dist/cli.js --demo` 即可，无需安装依赖或编译；压缩包不含 Node.js。详见 [运行包使用说明](docs/distribution.md)。私有仓库的发行附件需要仓库访问权限。
 
 ## 已实现
 
 - **多账号运行时**：账号隔离路由、独立动作并发/等待队列、独立事件消费队列、优雅关闭。
 - **上游连接**：主动连接 OneBot WebSocket、接收上游反向 Universal WebSocket、HTTP 动作调用 + HTTP 事件上报；支持加载本地自定义驱动模块。
+- **实验性原生 QQ**：固定版本 Lagrange.Core、每账号 .NET 子进程、独立管理登录接口、加密会话与持久化消息索引；真实账号行为待验收。
+- **原生 QQ 运行保护**：账号/会话写操作节流、重复提交拦截、失败冷却、登录冷却与恢复退避；控制台显示保护状态。
 - **下游 OneBot 11**：HTTP JSON/表单/GET，正向 WebSocket API/Event/Universal，反向 WebSocket API/Event/Universal。
 - **透明扩展**：未知扩展动作、参数、消息段、事件附加字段和响应附加字段保留；正确隔离和还原 `echo`。
 - **插件 SDK**：命令、事件筛选、owner/group 限制、自定义动作、定时器、独立 KV 存储、启停、手动热重载及失败回滚。
@@ -34,20 +42,24 @@ macOS / Linux 使用 `npm` 即可。Windows PowerShell 如果禁止 `.ps1` 脚�
 
 这些是当前项目功能，不代表其他项目缺少这些功能。插件是可信本地代码；异常捕获和协作式超时不等于进程隔离。
 
+## 实验性原生 QQ 登录
+
+从源码安装 .NET SDK 后执行 `npm.cmd run native:build` 和 `npm.cmd run native:test`，使用 `examples/configs/qq.json` 配置 `type: "qq"`、自己的 QQ 号及会话密钥环境变量，再从控制台“QQ 登录”发起扫码。完整启动命令、密钥保管、动作范围与验证边界见 [原生 QQ 接入](docs/native-qq.md)。当前发行运行包不包含该原生组件。
+
 ## 连接真实协议端
 
 先让自己的 OneBot 11 协议端成功登录。复制示例配置，替换 QQ 号、端口和令牌；不要复制其他项目代码或依赖未核实的下载包。
 
 ```powershell
-Copy-Item starbridge.example.json starbridge.json
-$env:STARBRIDGE_API_TOKEN = node -e "console.log(require('node:crypto').randomBytes(24).toString('hex'))"
-$env:STARBRIDGE_ADMIN_TOKEN = node -e "console.log(require('node:crypto').randomBytes(24).toString('hex'))"
+Copy-Item yukinobridge.example.json yukinobridge.json
+$env:YUKINOBRIDGE_API_TOKEN = node -e "console.log(require('node:crypto').randomBytes(24).toString('hex'))"
+$env:YUKINOBRIDGE_ADMIN_TOKEN = node -e "console.log(require('node:crypto').randomBytes(24).toString('hex'))"
 $env:QQ_UPSTREAM_TOKEN = "与已有协议端一致的足够长令牌"
 npm.cmd run build
-npm.cmd start -- --config starbridge.json
+npm.cmd start -- --config yukinobridge.json
 ```
 
-`starbridge.example.json` 默认连接 `ws://127.0.0.1:3001`。这个端口是示例值，**不是对各项目默认端口的断言**。`selfId` 必须是已登录账号的真实 QQ 号；收到不同 `self_id` 的事件会拒绝入库。
+`yukinobridge.example.json` 默认连接 `ws://127.0.0.1:3001`。这个端口是示例值，**不是对各项目默认端口的断言**。`selfId` 必须是已登录账号的真实 QQ 号；收到不同 `self_id` 的事件会拒绝入库。
 
 - **上游正向 WS**：`type: "ws"`，配置 OneBot Universal WS 地址。
 - **上游反向 WS**：见 `examples/configs/reverse-ws.json`，让协议端连接 `ws://127.0.0.1:5700/upstream/main`，携带令牌与正确的 `X-Self-ID`，角色为 `Universal`。暂不接受上游分离 API/Event 两条连接。
@@ -55,7 +67,7 @@ npm.cmd start -- --config starbridge.json
 
 每个账号可选择不同类型的上游。多个框架进程不要共享同一个 SQLite 文件；当前版本面向单实例，不是分布式消费集群。
 
-自定义接入通过 `type: "custom"` 和本地 `module` 加载 `createDriver(config, hooks)`，见 [自定义驱动契约](examples/drivers/README.md)。这使原生驱动可以作为单独模块开发，但仓库本身尚未提供 QQ 原生驱动实现。程序也可通过包的 `starbridge/server`、`starbridge/runtime`、`starbridge/config` 入口嵌入自己的应用。
+自定义接入通过 `type: "custom"` 和本地 `module` 加载 `createDriver(config, hooks)`，见 [自定义驱动契约](examples/drivers/README.md)。内置实验性原生接入使用单独的 `type: "qq"`。程序也可通过包的 `yukinobridge/server`、`yukinobridge/runtime`、`yukinobridge/config` 入口嵌入自己的应用。
 
 ## 给 NoneBot 等应用提供 OneBot
 
@@ -92,7 +104,7 @@ export default definePlugin({
   id: 'hello', name: '问候', version: '1.0.0',
   setup(ctx) {
     ctx.command('hello', '打个招呼', async c => {
-      await c.reply([segment.text('你好，星桥。')]);
+      await c.reply([segment.text('你好，YukinoBridge。')]);
     });
   }
 });
@@ -108,15 +120,17 @@ npm.cmd run verify
 
 执行严格类型检查、自动化测试、构建和编译产物冒烟测试。覆盖 HTTP、双向 WS、echo、账号隔离、HMAC、快速回复、超时无重复发送、重连、事件重放、插件回滚、自定义驱动、持久化、前端表单和关闭。测试使用模拟 OneBot 服务，不证明真实 QQ 版本兼容。实际执行记录见 [validation.md](docs/validation.md)。
 
-提供 `Dockerfile`、`compose.yaml` 和 Windows/Linux、Node 24/26 CI 配置。Docker 内需设置 `host: "0.0.0.0"`、`allowRemote: true`，宿主映射默认只绑定 `127.0.0.1`。容器中 `127.0.0.1` 指向容器自身，上游地址必须改为可达的宿主或服务地址；不能直接照抄本机示例。Docker 构建和跨平台 CI 尚需在相应环境运行验证。
+Windows/Linux、Node 24/26 四组 GitHub Actions CI 已通过。另提供 `Dockerfile` 和 `compose.yaml`；Docker 内需设置 `host: "0.0.0.0"`、`allowRemote: true`，宿主映射默认只绑定 `127.0.0.1`。容器中 `127.0.0.1` 指向容器自身，上游地址必须改为可达的宿主或服务地址；不能直接照抄本机示例。Docker 镜像构建和容器联调尚未验证。
 
-数据库含消息正文，请按自己的数据保留要求保护 `data/`。`set_restart` 等动作透明转发给上游，不会重启星桥；`get_version_info` / `get_status` 同样保留上游语义。星桥自身状态使用 `starbridge.get_runtime`。连接状态表示传输连接，不等同于 QQ 在线。
+维护者可在干净的已提交工作区执行 `npm run release:package`，生成 `artifacts/release/v<version>/` 下的运行包、源码包、构建清单和 SHA-256。打包需要 Git、tar，以及 Linux/macOS 下的 zip 命令；脚本会安装并校验生产依赖，并对运行包做自检。版本对应输出目录已存在时拒绝覆盖。
+
+数据库含消息正文，请按自己的数据保留要求保护 `data/`。`set_restart` 等动作透明转发给上游，不会重启 YukinoBridge；`get_version_info` / `get_status` 同样保留上游语义。YukinoBridge 自身状态使用 `yukinobridge.get_runtime`。连接状态表示传输连接，不等同于 QQ 在线。
 
 ## 项目结构
 
 ```text
 src/
-  drivers/       HTTP / WS / 反向 WS / 模拟驱动
+  drivers/       HTTP / WS / 反向 WS / 模拟 / 原生 QQ 驱动
   protocol.ts    OneBot 类型、CQ 编解码、参数处理
   runtime.ts     多账号动作和事件调度
   plugins.ts     插件生命周期、命令、存储与权限
@@ -125,6 +139,7 @@ src/
   server.ts      HTTP / WS / 管理接口
   sdk.ts         插件和驱动类型导出
 web/             无外部 CDN 的控制台
+native/          基于 Lagrange.Core 的 .NET QQ 桥接进程
 test/            自动化单元和集成测试
 docs/            架构、接口、对标与演进计划
 examples/        接入配置与插件示例

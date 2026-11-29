@@ -16,4 +16,10 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore native/YukinoBridge.QQ/YukinoBridge.QQ.csproj --locked-mode
+      - run: npm run native:build
+      - run: npm run native:test
       - run: npm run verify

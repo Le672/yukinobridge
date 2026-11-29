@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { setup, temporaryDirectory } from './helpers.js';
 
 test('local driver modules participate in account routing, events and action timeouts', async t => {
-  const folder = await temporaryDirectory('starbridge-driver-');
+  const folder = await temporaryDirectory('yukinobridge-driver-');
   const module = join(folder, 'driver.mjs');
   await writeFile(module, `export function createDriver(config, hooks) {
     let connected=false;

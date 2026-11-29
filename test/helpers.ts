@@ -7,7 +7,7 @@ import type { TestContext } from 'node:test';
 import WebSocket from 'ws';
 import { configSchema } from '../src/config.js';
 import type { Config } from '../src/config.js';
-import { StarbridgeServer } from '../src/server.js';
+import { YukinoBridgeServer } from '../src/server.js';
 import { Logger } from '../src/log.js';
 import type { ActionResponse, OneBotEvent } from '../src/protocol.js';
 
@@ -23,7 +23,7 @@ export function configuration(extra: Record<string, unknown> = {}): Config {
     bots: [{ id: 'alpha', selfId: 10000, type: 'mock' }], ...extra });
 }
 export async function setup(t: TestContext, extra: Record<string, unknown> = {}) {
-  const server = new StarbridgeServer(configuration(extra), new Logger(true));
+  const server = new YukinoBridgeServer(configuration(extra), new Logger(true));
   const address = await server.start(); t.after(() => server.close());
   const base = `http://127.0.0.1:${address.port}`;
   const api = async (path: string, body?: unknown, token: string = API) => fetch(`${base}${path}`, {

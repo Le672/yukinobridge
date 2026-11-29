@@ -55,7 +55,7 @@ test('custom plugin actions use their namespace', async t => {
   await assert.rejects(plugins.execute('alpha', 'plugin.custom.add.extra', {}), /不存在/);
 });
 test('external reload updates implementation and failed setup rolls back the old plugin', async t => {
-  const { manager: plugins } = manager(t); const dir = await temporaryDirectory('starbridge-plugin-');
+  const { manager: plugins } = manager(t); const dir = await temporaryDirectory('yukinobridge-plugin-');
   t.after(() => rm(dir, { recursive: true, force: true })); const path = join(dir, 'plugin.mjs');
   const source = (version: number, fail = false) => `export default { id: 'external', name: 'external', version: '${version}', setup(ctx) { ${fail ? "throw new Error('bad update');" : `ctx.action('version', () => ${version});`} } };`;
   await writeFile(path, source(1)); await plugins.load(path, []);

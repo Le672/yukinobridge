@@ -1,0 +1,23 @@
+{
+  "apiToken": "env:YUKINOBRIDGE_API_TOKEN",
+  "adminToken": "env:YUKINOBRIDGE_ADMIN_TOKEN",
+  "bots": [{
+    "id": "main",
+    "selfId": 123456789,
+    "type": "qq",
+    "dataDirectory": "./data/accounts",
+    "sessionKeyEnv": "YUKINOBRIDGE_SESSION_KEY",
+    "autoLogin": false,
+    "mediaRoots": ["./data/media"],
+    "maxMediaBytes": 67108864,
+    "reconnectMs": 5000,
+    "protection": {
+      "actionIntervalMs": 1000,
+      "peerIntervalMs": 3000,
+      "maxActionsPerMinute": 30,
+      "duplicateWindowMs": 60000,
+      "failureCooldownMs": 30000,
+      "loginCooldownMs": 60000
+    }
+  }]
+}
