@@ -1,5 +1,31 @@
 # 当前验证记录
 
+## 2026-11-29 · SnowLuma 替换改造
+
+工作区基线 `00f13cfcafd291689da98816224817e864d5abeb`；Windows、Node 26.13.1（另用 Node 24.22.3 复核）、.NET SDK 11 / 目标 net10.0。Core 使用独立临时 Python 3.14 环境，按现有 `requirements.txt` 安装依赖，保留了 Core 工作区原有未提交改动。
+
+| 本轮检查 | 实际结果 |
+| --- | --- |
+| 锁定还原、原生构建与自检 | 通过，构建零警告零错误；新增图片标识边界、私聊会话字段、转发上下文持久化、媒体来源和总量限制自检 |
+| `npm run verify` | 类型检查、76 项测试、构建及编译产物冒烟通过；没有跳过原生离线进程测试 |
+| Node 24.22.3 | 完整 76 项测试通过；初次复核发现人工重试 Webhook 没有即时唤醒投递器，现已由 Runtime 重试入口唤醒并通过复测 |
+| 原生发行冒烟 | 打包路径程序集发现、SDK 版本、真实 .NET 离线 IPC、SQLite 和进程重启通过；未尝试 QQ 登录 |
+| Core 补丁 | 10 个桥接适配文件；临时基线 apply、输出内容、当前 Core 反向 apply 检查通过；明确排除 Core 的无关测试改动 |
+| 原生 publish | framework-dependent 发布成功，发布目录自检通过；确认 `runtimes/linux-x64/native/libe_sqlite3.so` 存在；自检运行宿主是 Windows，不是 Linux |
+| 镜像基础标签 | MCR 的 `dotnet/sdk:10.0-noble` 与 `dotnet/runtime:10.0-noble` manifest HEAD 均返回 200；这不代表镜像构建通过 |
+| Core 专项 | 媒体、传输、SQLite、Core、富输出、原生插件、QQ 扩展、视频链接共 119 项通过；引用回复发现模式 6 项通过；网页快照发现模式 45 项通过（包含导入的 Core 用例，不应直接相加当作唯一用例数） |
+| 实际 Core 客户端跨项目联调 | `node scripts/core-contract.mjs <Core目录> <Python路径>` 通过：真实本机 HTTP/WS、Bearer、私/群事件、引用、查消息/撤回、大图与视频/缩略图哈希、转发读回、群文件分类回执、三步顺序、unknown 不重发；QQ 边界为模拟实现 |
+| 控制台 | 实际原生离线账号与 mock 并存，管理登录、最近活动/原生内存字段及审计文件 ID/排队耗时展示通过；当前桌面视口无页面/账号卡横向溢出。本轮没有重新执行移动视口矩阵 |
+| JavaScript / diff | 前端、新脚本语法检查与两个项目相关文件 `git diff --check` 通过；Core 旧 CRLF 文件有 Git 规范化提示 |
+
+扩大检查时发现 Core 既有 `test_recall_requires_message_in_current_group` 按旧群管理员权限期待撤回，与本轮开始时已有的“仅配置主人撤回机器人消息”规则不符。该测试现已使用主人和机器人发送者验证会话边界，并增加非主人不产生动作的断言，没有改动撤回权限。最初按包名运行引用/快照测试还遇到其既有顶层 `test_core` 导入方式，随后使用仓库发现模式运行并通过。
+
+尚未执行：Docker 镜像 build/run、Linux 宿主运行、真实 QQ 扫码与会话恢复、真实媒体播放/下载、两个独立侧车联调、真实新闻时段、备份恢复演练及正式切换。当前环境没有 Docker，也没有本轮可用的独立测试 QQ 与侧车运行环境；新增 Linux 容器 CI 和离线冒烟脚本将在发行提交上运行。
+
+实施入口：[snowluma-migration.md](snowluma-migration.md)；实际调用与缺口：[qq-contract.md](qq-contract.md)。以下为此前基线记录。
+
+## 2026-11-27 · 基线
+
 记录日期：2026-11-27。工作区：Windows，Node.js 26.13.1，npm 11.20.0；原生构建使用 .NET SDK 11.0.100，目标 `net10.0`，运行时 10.0.15。
 
 ## 已执行并通过

@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# Unified-diff context uses a leading space for empty lines.
+integrations/yukino-core/adapter.patch whitespace=-blank-at-eol

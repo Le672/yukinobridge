@@ -1,6 +1,6 @@
 {
   "name": "yukinobridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "YukinoBridge：面向 QQ 的多账号 OneBot 11 运行时与可扩展机器人框架",
   "repository": { "type": "git", "url": "git+https://github.com/Le672/yukinobridge.git" },
   "homepage": "https://github.com/Le672/yukinobridge#readme",
@@ -24,6 +24,7 @@
     "check": "tsc --noEmit",
     "test": "node --import tsx --test --test-concurrency=1 test/*.test.ts",
     "smoke": "node scripts/smoke.mjs",
+    "native:smoke": "node scripts/native-smoke.mjs",
     "release:package": "npm run build && node scripts/package-release.mjs",
     "verify": "npm run check && npm test && npm run build && npm run smoke"
   },

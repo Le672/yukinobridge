@@ -27,26 +27,34 @@ const runtime = join(staging, folder);
 const artifacts = [];
 try {
   await mkdir(runtime);
-  for (const name of ['dist', 'web', 'docs', 'examples', 'README.md', 'yukinobridge.example.json']) {
+  for (const name of ['dist', 'web', 'docs', 'examples', 'integrations', 'README.md', 'yukinobridge.example.json']) {
     await cp(join(root, name), join(runtime, name), { recursive: true });
   }
   await mkdir(join(runtime, 'scripts'));
-  await cp(join(root, 'scripts', 'smoke.mjs'), join(runtime, 'scripts', 'smoke.mjs'));
+  for (const name of ['smoke.mjs', 'native-smoke.mjs', 'candidate-check.mjs'])
+    await cp(join(root, 'scripts', name), join(runtime, 'scripts', name));
+  const assembly = join(runtime, 'native', 'qq', 'YukinoBridge.QQ.dll');
+  run('dotnet', ['restore', 'native/YukinoBridge.QQ/YukinoBridge.QQ.csproj', '--locked-mode']);
+  run('dotnet', ['publish', 'native/YukinoBridge.QQ/YukinoBridge.QQ.csproj', '-c', 'Release', '--no-restore',
+    '--self-contained', 'false', '-p:UseAppHost=false', '-o', join(runtime, 'native', 'qq')]);
+  run('dotnet', [assembly, '--self-test']);
   await cp(join(root, 'docs', 'distribution.md'), join(runtime, 'START-HERE.md'));
   const { devDependencies: _dev, scripts: _scripts, ...runtimePackage } = pkg;
-  runtimePackage.scripts = { start: 'node dist/cli.js', demo: 'node dist/cli.js --demo', smoke: 'node scripts/smoke.mjs' };
+  runtimePackage.scripts = { start: 'node dist/cli.js', demo: 'node dist/cli.js --demo', smoke: 'node scripts/smoke.mjs', 'native:smoke': 'node scripts/native-smoke.mjs' };
   const lock = JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8'));
   delete lock.packages[''].devDependencies;
   for (const [name, entry] of Object.entries(lock.packages)) if (name && entry.dev) delete lock.packages[name];
   await writeFile(join(runtime, 'package.json'), `${JSON.stringify(runtimePackage, null, 2)}\n`);
   await writeFile(join(runtime, 'package-lock.json'), `${JSON.stringify(lock, null, 2)}\n`);
   await writeFile(join(runtime, 'BUILD-INFO.json'), `${JSON.stringify({ name: pkg.name, version: pkg.version,
-    commit, nodeRequirement: pkg.engines.node, nodeBundled: false, productionDependenciesBundled: true }, null, 2)}\n`);
+    commit, nodeRequirement: pkg.engines.node, nodeBundled: false, productionDependenciesBundled: true,
+    nativeQqBundled: true, dotnetRequirement: '10.0', dotnetBundled: false, nativeAssembly: 'native/qq/YukinoBridge.QQ.dll' }, null, 2)}\n`);
   run(process.execPath, [process.env.npm_execpath, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], runtime);
   const installed = await readdir(join(runtime, 'node_modules'));
   const allowed = new Set([...Object.keys(pkg.dependencies), '.package-lock.json', '.bin']);
   for (const name of installed) if (!allowed.has(name)) throw new Error(`Unexpected runtime dependency: ${name}`);
   run(process.execPath, ['scripts/smoke.mjs'], runtime);
+  run(process.execPath, ['scripts/native-smoke.mjs'], runtime);
   run(process.execPath, ['dist/cli.js', '--help'], runtime);
 
   const archive = async (name, create) => {
@@ -64,16 +72,24 @@ try {
   await archive(`yukinobridge-${pkg.version}-source.zip`, path => {
     run('git', ['archive', '--format=zip', `--prefix=${folder}/`, `--output=${path}`, commit]);
   });
+  await archive(`yukinobridge-${pkg.version}-yukinocore-adapter.zip`, path => {
+    if (process.platform === 'win32') run('tar.exe', ['-a', '-c', '-f', path, '-C', join(runtime, 'integrations'), 'yukino-core']);
+    else run('zip', ['-q', '-r', path, 'yukino-core'], join(runtime, 'integrations'));
+  });
   const verify = join(staging, 'extracted'); await mkdir(verify);
   run('tar', ['-xzf', join(output, `yukinobridge-${pkg.version}-runtime.tar.gz`), '-C', verify]);
   const extracted = join(verify, folder);
   run(process.execPath, ['scripts/smoke.mjs'], extracted);
+  run(process.execPath, ['scripts/native-smoke.mjs'], extracted);
   const inventory = run('tar', ['-tzf', join(output, `yukinobridge-${pkg.version}-runtime.tar.gz`)], root, true).split(/\r?\n/).filter(Boolean);
-  if (inventory.some(path => /(^|\/)(?:\.git|\.env[^/]*|data|yukinobridge\.json|test)(?:\/|$)/.test(path)))
+  if (inventory.some(path => /(^|\/)(?:\.git|\.env[^/]*|data|yukinobridge(?:\.native)?\.json|session\.enc|test)(?:\/|$)/.test(path)
+    || /\.(?:sqlite(?:3)?|db)(?:-(?:wal|shm))?$/.test(path)))
     throw new Error('Private or development files found in runtime archive');
   const manifest = { name: pkg.name, version: pkg.version, tag: `v${pkg.version}`, commit,
     nodeRequirement: pkg.engines.node, nodeBundled: false, platforms: ['Windows', 'Linux', 'macOS'],
-    verification: ['production dependency install', 'staged runtime smoke', 'compiled CLI help', 'extracted runtime smoke'],
+    nativeQqBundled: true, dotnetRequirement: '10.0', dotnetBundled: false, realAccountVerified: false,
+    verification: ['locked native restore/publish', 'native self-test', 'production dependency install', 'staged runtime smoke',
+      'staged native offline smoke', 'compiled CLI help', 'extracted runtime smoke', 'extracted native offline smoke'],
     artifacts };
   const manifestPath = join(output, 'release-manifest.json');
   await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);

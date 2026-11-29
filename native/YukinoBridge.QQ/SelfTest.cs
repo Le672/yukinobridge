@@ -44,13 +44,20 @@ internal static class SelfTest
                 string renewedFlag = index.RememberFriendRequest(100, "u_test");
                 Assert(renewedFlag != flag, "new friend request rotates its flag");
                 Throws(() => index.FriendRequest(flag), "new request does not reactivate an old flag");
-                Assert(index.FriendRequest(renewedFlag) == "u_test", "new friend request remains actionable");
+                 Assert(index.FriendRequest(renewedFlag) == "u_test", "new friend request remains actionable");
+                 index.RememberImage("known-image", first, "https://example.invalid/observed");
+                 Assert(index.FindImage("known-image").MessageId == first, "registered image index");
+                 Throws(() => index.FindImage("https://example.invalid/arbitrary"), "get_image rejects arbitrary identifiers");
+                 index.RememberForward("private-forward", 51, false);
+                 Assert(index.FindForward("private-forward") == (51L, false), "private forward context");
                 using var media = new MediaSource([directory], 1024);
                 var codec = new MessageCodec(index, media, 12345, _ => throw new InvalidOperationException());
                 var chain = new MessageBuilder().Text("[CQ:at,qq=all] & hello").Build();
                 var evt = codec.Decode(BotMessage.CreateCustomGroup(50, 100, "Alice", 200, chain));
                 Assert(evt["group_id"]!.GetValue<long>() == 50, "group event");
-                Assert(evt["raw_message"]!.GetValue<string>().StartsWith("&#91;CQ:"), "CQ escaping");
+                 Assert(evt["raw_message"]!.GetValue<string>().StartsWith("&#91;CQ:"), "CQ escaping");
+                 var privateEvent = codec.Decode(BotMessage.CreateCustomFriend(12345, "Bot", 51, "Peer", 200, chain));
+                 Assert(privateEvent["target_id"]!.GetValue<long>() == 51 && privateEvent["peer_id"]!.GetValue<long>() == 51, "private get_msg conversation proof");
                 var resources = new List<IDisposable>();
                 var encoded = codec.Encode(JsonNode.Parse("[{\"type\":\"text\",\"data\":{\"text\":\"hello\"}}]"), 50, true, resources).GetAwaiter().GetResult();
                 Assert(encoded.Count == 1, "outgoing text");
@@ -61,9 +68,21 @@ internal static class SelfTest
                 Throws(() => media.Read(Path.Combine(directory, "..", "outside.txt")).GetAwaiter().GetResult(), "media root confinement");
                 using var base64 = media.Read("base64://aGVsbG8=").GetAwaiter().GetResult();
                 Assert(base64.Length == 5, "base64 media");
-                Throws(() => media.Read("base64://" + Convert.ToBase64String(new byte[2048])).GetAwaiter().GetResult(), "media limit");
+                 Throws(() => media.Read("base64://" + Convert.ToBase64String(new byte[2048])).GetAwaiter().GetResult(), "media limit");
+                 Throws(() => media.Read(Path.Combine(directory, "missing.txt")).GetAwaiter().GetResult(), "missing attachment fails before submission");
+                 using var confined = new MediaSource([directory], 1024, []);
+                 Throws(() => confined.Read("https://example.invalid/not-allowed").GetAwaiter().GetResult(), "media origin allowlist");
+                 using var budgeted = new MediaSource([directory], 1024, null, 5);
+                 var held = new List<IDisposable>();
+                 budgeted.Track(new MemoryStream(new byte[3]), held);
+                 Throws(() => budgeted.Track(new MemoryStream(new byte[3]), held), "aggregate media budget");
+                 foreach (var resource in held) resource.Dispose();
             }
-            using (var reopened = new MessageIndex(directory)) Assert(reopened.Find(first).Peer == 50, "restart persistence");
+            using (var reopened = new MessageIndex(directory))
+            {
+                Assert(reopened.Find(first).Peer == 50, "restart persistence");
+                Assert(reopened.FindForward("private-forward") == (51L, false), "forward context survives restart");
+            }
             Assert(QqBridge.ParseGroupFlag("sbq1:12345:50:7:1:0", 12345).Group == 50, "group request flag");
             Throws(() => QqBridge.ParseGroupFlag("sbq1:999:50:7:1:0", 12345), "wrong-account request flag");
             Assert(QqBridge.Actions.Length == QqBridge.Actions.Distinct().Count(), "unique capabilities");

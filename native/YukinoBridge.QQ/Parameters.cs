@@ -2,8 +2,16 @@ using System.Text.Json.Nodes;
 
 namespace YukinoBridge.QQ;
 
-internal sealed class BridgeException(int code, string message) : Exception(message)
-{ public int Code { get; } = code; }
+internal sealed record ActionResult(object? Data, double MediaPreparationMs, double SdkMs);
+
+internal sealed class BridgeException(int code, string message, bool? rejected = null, string phase = "submit", string? reason = null, int? retryAfterMs = null) : Exception(message)
+{
+    public int Code { get; } = code;
+    public bool Rejected { get; } = rejected ?? code < 1500;
+    public string Phase { get; } = phase;
+    public string? Reason { get; } = reason;
+    public int? RetryAfterMs { get; } = retryAfterMs;
+}
 
 internal static class Parameters
 {

@@ -48,12 +48,18 @@ function card(bot) {
   top.append(identity, element('span', `badge${bot.connected ? '' : ' off'}`, state)); el.append(top);
   const meta = element('div', 'card-meta'); meta.append(element('span', '', `排队 ${bot.queuedActions}`), element('span', '', `执行 ${bot.runningActions}`), element('span', '', `事件 ${bot.queuedEvents}`));
   el.append(meta);
-  if (bot.kind === 'qq') {
+   if (bot.kind === 'qq') {
+     const activity = element('div', 'card-meta');
+     activity.append(element('span', '', `最近接收 ${bot.lastEventAt ? time(bot.lastEventAt) : '暂无'}`),
+       element('span', '', `最近发送 ${bot.lastSendSuccessAt ? time(bot.lastSendSuccessAt) : '暂无'}`),
+       element('span', '', `驱动重启 ${number(bot.restartCount)}`));
+     if (bot.resources) activity.append(element('span', '', `QQ 内存 ${Math.round(bot.resources.memoryBytes / 1048576)} MB`)); el.append(activity);
     if (bot.protection) {
       const status = [];
       if (bot.protection.blocked) status.push(`拦截 ${number(bot.protection.blocked)}`);
       if (bot.protection.cooldownRemainingMs > 0) status.push(`冷却 ${Math.ceil(bot.protection.cooldownRemainingMs / 1000)}s`);
-      if (bot.protection.autoLoginPaused) status.push('自动登录已暂停');
+       if (bot.protection.autoLoginPaused) status.push('自动登录已暂停');
+       if (bot.protection.unknown) status.push(`结果未知 ${number(bot.protection.unknown)}`);
       if (status.length) el.append(element('p', 'protection-state', status.join(' · ')));
     }
     const button = element('button', 'secondary', '登录管理');
@@ -128,7 +134,9 @@ async function audit() {
   const items = await json('/admin/audits');
   $('audit-list').replaceChildren(...items.map(item => {
     const tr = element('tr');
-    for (const value of [time(item.time), item.bot_id, item.action, `${item.status} / ${item.retcode}`, `${item.duration_ms} ms`, item.source]) tr.append(element('td', '', value));
+    const result = [item.message_id && `消息 ${item.message_id}`, item.file_id && `文件 ${item.file_id}`, item.forward_id && `转发 ${item.forward_id}`].filter(Boolean).join(' · ');
+    for (const value of [time(item.time), item.bot_id, item.action, `${item.outcome || item.status} / ${item.retcode}${result ? ` · ${result}` : ''}`,
+      `${item.duration_ms} ms（排队 ${item.queue_ms ?? 0} / 执行 ${item.execution_ms ?? 0}）`, item.source]) tr.append(element('td', '', value));
     return tr;
   }));
 }

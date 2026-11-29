@@ -1,0 +1,816 @@
+diff --git a/yukino_core/transport.py b/yukino_core/transport.py
+--- a/yukino_core/transport.py
++++ b/yukino_core/transport.py
+@@ -13,6 +13,8 @@
+ import inspect
+ import json
+ import logging
++import math
++import os
+ import random
+ import re
+ import time
+@@ -23,6 +25,7 @@
+ from urllib.parse import urlsplit
+ 
+ import aiohttp
++from .shared_media import MediaPreparationError, SharedMediaSpool
+ 
+ _LOG = logging.getLogger(__name__)
+ _CQ = re.compile(r"\[CQ:([A-Za-z0-9_-]+)((?:,[^\]]*)?)\]")
+@@ -32,11 +35,15 @@
+     """A definite rejection or an action whose delivery cannot be established."""
+ 
+     def __init__(
+-        self, message: str, *, code: str | int = "onebot_error", uncertain: bool = False
++        self, message: str, *, code: str | int = "onebot_error", uncertain: bool = False,
++        retryable: bool = False, retry_after_ms: int = 0, execution: str = "", reason: str = ""
+     ) -> None:
+         super().__init__(message)
+         self.code = code
+         self.uncertain = bool(uncertain)
++        self.retryable = bool(retryable) and not self.uncertain and execution == "rejected"
++        self.retry_after_ms = retry_after_ms
++        self.execution, self.reason = execution, reason
+ 
+ 
+ def _id(value: Any) -> str:
+@@ -259,6 +266,9 @@
+         event_queue_size: int = 128,
+         reconnect_min: float = 0.5,
+         reconnect_max: float = 30.0,
++        media_directory: str | None = None,
++        bridge_media_path: str | None = None,
++        retry_budget: float = 10.0,
+     ) -> None:
+         if action_timeout <= 0 or event_queue_size < 1 or reconnect_min <= 0 or reconnect_max < reconnect_min:
+             raise ValueError("Invalid transport timeout, queue size, or reconnect bounds")
+@@ -277,6 +287,7 @@
+         self._session: aiohttp.ClientSession | None = None
+         self._runner_task: asyncio.Task[None] | None = None
+         self._dispatch_task: asyncio.Task[None] | None = None
++        self._media_cleanup_task: asyncio.Task[None] | None = None
+         self._running = False
+         self._state = "stopped"
+         self._attempts = 0
+@@ -288,6 +299,20 @@
+         self._action_timeouts = 0
+         self._last_connected_at: float | None = None
+         self._last_error = ""
++        directory = media_directory or os.getenv("YUKINO_BRIDGE_MEDIA_DIRECTORY")
++        self._media = SharedMediaSpool(directory, bridge_media_path or os.getenv("YUKINO_BRIDGE_MEDIA_PATH"),
++            max_request_bytes=int(os.getenv("YUKINO_BRIDGE_MAX_REQUEST_BYTES", str(2 * 1024 * 1024 - 512))),
++            max_file_bytes=int(os.getenv("YUKINO_BRIDGE_MAX_MEDIA_BYTES", str(64 * 1024 * 1024))),
++            max_total_bytes=int(os.getenv("YUKINO_BRIDGE_MEDIA_QUOTA_BYTES", str(1024 * 1024 * 1024))),
++            retention_seconds=int(os.getenv("YUKINO_BRIDGE_MEDIA_RETENTION_SECONDS", "900"))) if directory else None
++        self._retry_budget = max(0.0, min(float(retry_budget), 60.0))
++        self._write_queues = {}
++        self._stop_event = asyncio.Event()
++        self._stop_event.set()
++        self._safe_retries = 0
++        self._unknown_actions = 0
++        self._media_preparation_ms = 0
++        self._queue_wait_ms = 0
+ 
+     def _safe_endpoint(self) -> str:
+         try:
+@@ -324,6 +349,11 @@
+             "action_timeouts": self._action_timeouts,
+             "last_connected_at": self._last_connected_at,
+             "last_error": self._last_error,
++            "safe_retries": self._safe_retries,
++            "unknown_actions": self._unknown_actions,
++            "queued_writes": sum(entry[1] for entry in self._write_queues.values()),
++            "media_preparation_ms": self._media_preparation_ms,
++            "queue_wait_ms": self._queue_wait_ms,
+         }
+ 
+     async def start(self) -> None:
+@@ -331,28 +361,50 @@
+             if self._running:
+                 return
+             self._running = True
++            self._stop_event.clear()
+             self._state = "connecting"
+             self._dispatch_task = asyncio.create_task(self._dispatch(), name="onebot-event-dispatch")
+             self._runner_task = asyncio.create_task(self._run(), name="onebot-websocket")
++            if self._media:
++                self._media_cleanup_task = asyncio.create_task(self._clean_media(), name="onebot-media-cleanup")
+ 
+     async def stop(self) -> None:
+         async with self._lifecycle_lock:
+             self._running = False
++            self._stop_event.set()
+             self._state = "stopping"
+             self._fail_pending("Transport stopped", "stopped")
+             current = asyncio.current_task()
+-            tasks = [task for task in (self._runner_task, self._dispatch_task) if task is not None and task is not current]
++            tasks = [task for task in (self._runner_task, self._dispatch_task, self._media_cleanup_task) if task is not None and task is not current]
+             for task in tasks:
+                 task.cancel()
+             if tasks:
+                 await asyncio.gather(*tasks, return_exceptions=True)
+             self._runner_task = None
+             self._dispatch_task = None
++            self._media_cleanup_task = None
+             self._ws = None
+             while not self._events.empty():
+                 self._events.get_nowait()
+                 self._events.task_done()
+             self._state = "stopped"
++            if self._media:
++                try:
++                    await asyncio.to_thread(self._media.cleanup)
++                except OSError:
++                    self._last_error = "Shared media cleanup failed"
++
++    async def _clean_media(self):
++        while self._running:
++            try:
++                await asyncio.to_thread(self._media.cleanup)
++            except OSError:
++                self._last_error = "Shared media cleanup failed"
++            try:
++                await asyncio.wait_for(self._stop_event.wait(), 30)
++            except TimeoutError:
++                continue
++            break
+ 
+     def _fail_pending(self, message: str, code: str) -> None:
+         for pending in tuple(self._pending.values()):
+@@ -418,13 +470,19 @@
+                 if pending is None or pending.future.done():
+                     continue
+                 retcode = raw.get("retcode", 0)
+-                if raw.get("status") == "failed" or retcode not in (0, "0", None):
+-                    detail = raw.get("message") or raw.get("wording") or "OneBot rejected the action"
++                execution = "unknown" if raw.get("status") == "async" else raw.get("execution", "")
++                if execution == "unknown" or raw.get("status") == "failed" or retcode not in (0, "0", None):
++                    detail = raw.get("message") or raw.get("wording") or ("OneBot result is unconfirmed" if execution == "unknown" else "OneBot rejected the action")
+                     pending.future.set_exception(
+                         OneBotError(
+                             self._safe_error(detail),
+                             code=retcode if retcode not in (0, "0", None) else "action_failed",
+-                            uncertain=False,
++                            uncertain=execution == "unknown" or (
++                                execution != "rejected" and str(retcode).isdigit() and int(retcode) >= 1500),
++                            retryable=raw.get("retryable") is True and str(retcode) == "1429" and raw.get("reason") != "duplicate"
++                                and type(raw.get("retry_after_ms")) is int and 0 < raw["retry_after_ms"] <= 60000,
++                            retry_after_ms=raw.get("retry_after_ms") if type(raw.get("retry_after_ms")) is int and 0 <= raw["retry_after_ms"] <= 60000 else 0,
++                            execution=execution, reason=str(raw.get("reason") or "")[:80],
+                         )
+                     )
+                 else:
+@@ -461,6 +519,88 @@
+                 self._events.task_done()
+ 
+     async def call(self, action: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> Any:
++        """Preserve peer order; defer only explicit pre-submission rate rejections."""
++        duration = self.action_timeout if timeout is None else float(timeout)
++        if not math.isfinite(duration) or duration <= 0:
++            raise OneBotError("Action timeout must be positive", code="invalid_timeout")
++        if not isinstance(action, str) or not action or params is not None and not isinstance(params, dict):
++            raise OneBotError("Invalid action or parameters", code="invalid_action")
++        started, connection = time.monotonic(), self._ws
++        if not self._running or connection is None or connection.closed:
++            raise OneBotError("OneBot is not connected", code="not_connected")
++        prepared, paths, outcome = params or {}, [], "rejected"
++        queue, acquired, key = None, False, None
++        try:
++            # Reserve peer order before asynchronous disk work can reorder calls.
++            if re.match(r"^(send_|upload_|set_|delete_|create_|move_|rename_)", action) or action.endswith("_poke"):
++                key = ("group", str(prepared["group_id"])) if prepared.get("group_id") is not None else ("private", str(prepared.get("user_id", "account")))
++                if sum(entry[1] for entry in self._write_queues.values()) >= 256:
++                    raise OneBotError("Write queue is full", code="queue_full")
++                queue = self._write_queues.setdefault(key, [asyncio.Lock(), 0])
++                queue[1] += 1
++                waiting = time.monotonic()
++                try:
++                    await asyncio.wait_for(queue[0].acquire(), duration)
++                except TimeoutError as error:
++                    raise OneBotError("Action queue timed out before submission", code="queue_timeout") from error
++                acquired = True
++                self._queue_wait_ms = round((time.monotonic() - waiting) * 1000)
++            if self._media:
++                preparation_started = time.monotonic()
++                preparing = asyncio.create_task(asyncio.to_thread(self._media.prepare, action, prepared, "x" * 32, duration))
++                try:
++                    prepared, paths = await asyncio.shield(preparing)
++                except asyncio.CancelledError:
++                    def discard(task):
++                        try:
++                            _, abandoned = task.result()
++                            self._media.finish(abandoned, "rejected")
++                        except Exception:
++                            pass
++                    preparing.add_done_callback(discard)
++                    raise
++                except (MediaPreparationError, OSError, ValueError) as error:
++                    raise OneBotError("Media preparation failed before submission", code=getattr(error, "code", "media_unavailable")) from error
++                self._media_preparation_ms = round((time.monotonic() - preparation_started) * 1000)
++            retries, deferred = 0, 0.0
++            while True:
++                if self._ws is not connection or not self._running or connection.closed:
++                    raise OneBotError("Connection changed before submission; action was not replayed", code="connection_changed")
++                remaining = duration - (time.monotonic() - started)
++                if remaining <= 0:
++                    raise OneBotError("Action expired before submission", code="queue_timeout")
++                try:
++                    # Cancellation during an attempt conservatively retains media for an unknown result.
++                    outcome = "unknown"
++                    result = await self._call_once(action, prepared, remaining)
++                    outcome = "succeeded"
++                    return result
++                except OneBotError as error:
++                    outcome = "unknown" if error.uncertain else "rejected"
++                    delay = max(0.05, error.retry_after_ms / 1000)
++                    if not error.retryable or retries >= 16 or deferred + delay > self._retry_budget or delay >= duration - (time.monotonic() - started):
++                        raise
++                    retries += 1
++                    deferred += delay
++                    self._safe_retries += 1
++                    try:
++                        await asyncio.wait_for(self._stop_event.wait(), delay)
++                        raise OneBotError("Transport stopped before retry", code="stopped")
++                    except TimeoutError:
++                        pass
++        finally:
++            if outcome == "unknown":
++                self._unknown_actions += 1
++            if queue is not None:
++                if acquired:
++                    queue[0].release()
++                queue[1] -= 1
++                if not queue[1]:
++                    self._write_queues.pop(key, None)
++            if self._media and paths:
++                self._media.finish(paths, outcome)
++
++    async def _call_once(self, action: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> Any:
+         if not isinstance(action, str) or not action:
+             raise OneBotError("An action name is required", code="invalid_action")
+         if params is not None and not isinstance(params, dict):
+@@ -478,10 +618,16 @@
+                 async with self._send_lock:
+                     if not self._running or self._ws is not ws or ws.closed:
+                         raise OneBotError("OneBot is not connected", code="not_connected")
++                    budget_ms = max(1, min(300000, int(duration * 1000) - min(1000, int(duration * 100))))
++                    try:
++                        payload = json.dumps({"action": action, "params": params or {}, "echo": echo, "timeout_ms": budget_ms},
++                                             ensure_ascii=False, separators=(",", ":"), allow_nan=False)
++                    except (ValueError, TypeError, UnicodeError) as error:
++                        raise OneBotError("Action parameters are not valid JSON", code="invalid_params") from error
+                     self._pending[echo] = pending
+                     pending.sent = True
+                     try:
+-                        await ws.send_json({"action": action, "params": params or {}, "echo": echo})
++                        await ws.send_str(payload)
+                     except asyncio.CancelledError:
+                         raise
+                     except Exception as error:
+diff --git a/yukino_core/store.py b/yukino_core/store.py
+--- a/yukino_core/store.py
++++ b/yukino_core/store.py
+@@ -151,6 +151,12 @@
+                 except (ValueError, TypeError, KeyError, AttributeError):
+                     continue
+         db.execute("PRAGMA user_version=2")
++        outbox_columns = {row[1] for row in db.execute("PRAGMA table_info(outbox)")}
++        for name, definition in (("file_id", "TEXT NOT NULL DEFAULT ''"),
++                                 ("forward_id", "TEXT NOT NULL DEFAULT ''"),
++                                 ("receipt_json", "TEXT NOT NULL DEFAULT '{}'")):
++            if name not in outbox_columns:
++                db.execute(f"ALTER TABLE outbox ADD COLUMN {name} {definition}")
+         db.commit()
+         # A previous process may have died after dispatching a send. The peer
+         # could already have received it; never make it eligible for replay.
+@@ -414,6 +420,9 @@
+     def _outbox_row(row: sqlite3.Row) -> dict:
+         result = dict(row)
+         result["segments"] = json.loads(result.pop("segments_json"))
++        result["receipt"] = json.loads(result.pop("receipt_json", "{}"))
++        result["can_recall"] = bool(result.get("message_id")) and result["status"] == "sent"
++        result["receipt_kind"] = "forward" if result.get("forward_id") else "file" if result.get("file_id") else "message" if result.get("message_id") else "none"
+         return result
+ 
+     def _outbox_prepare(self, event_id: str, session_id: str, payload: str) -> dict:
+@@ -428,10 +437,14 @@
+         return self._outbox_row(db.execute("SELECT * FROM outbox WHERE event_id=? AND session_id=?",
+                                           (event_id, session_id)).fetchone())
+ 
+-    async def outbox_mark(self, outbox_id: int, status: str, message_id: str = "", error: str = "") -> None:
++    async def outbox_mark(self, outbox_id: int, status: str, message_id: str = "", error: str = "", *, receipt=None) -> None:
+         if status not in {"prepared", "pending", "sending", "sent", "failed", "unknown", "cancelled"}:
+             raise ValueError("invalid outbox status")
+-        await self._run(self._outbox_mark, int(outbox_id), status, str(message_id), error)
++        identifiers = {key: str(value)[:512] for key, value in (receipt or {}).items()
++                       if key in ("message_id", "file_id", "forward_id") and type(value) in (str, int) and str(value)}
++        if identifiers.get("message_id"):
++            message_id = identifiers["message_id"]
++        await self._run(self._outbox_mark, int(outbox_id), status, str(message_id), error, identifiers)
+ 
+     async def compact_media(self,outbox_id,attachments):
+         await self._run(self._compact_media,outbox_id,attachments)
+@@ -458,7 +471,7 @@
+                                 (time.time(), outbox_id))
+         return cursor.rowcount == 1
+ 
+-    def _outbox_mark(self, outbox_id: int, status: str, message_id: str, error: str) -> None:
++    def _outbox_mark(self, outbox_id: int, status: str, message_id: str, error: str, receipt: dict) -> None:
+         db = self._connection()
+         with db:
+             row = db.execute("SELECT status FROM outbox WHERE id=?", (outbox_id,)).fetchone()
+@@ -467,7 +480,12 @@
+             if row["status"] in {"sent", "unknown"} and status not in {row["status"], "sent"}:
+                 raise ValueError("an acknowledged or uncertain send cannot be replayed")
+             db.execute("""UPDATE outbox SET status=?,message_id=CASE WHEN ?!='' THEN ? ELSE message_id END,
+-                error=?,updated_at=? WHERE id=?""", (status, message_id, message_id, error, time.time(), outbox_id))
++                file_id=CASE WHEN ?!='' THEN ? ELSE file_id END,
++                forward_id=CASE WHEN ?!='' THEN ? ELSE forward_id END,
++                receipt_json=CASE WHEN ?!='{}' THEN ? ELSE receipt_json END,
++                error=?,updated_at=? WHERE id=?""", (status, message_id, message_id,
++                receipt.get("file_id", ""), receipt.get("file_id", ""), receipt.get("forward_id", ""), receipt.get("forward_id", ""),
++                json.dumps(receipt, ensure_ascii=False), json.dumps(receipt, ensure_ascii=False), error, time.time(), outbox_id))
+ 
+     async def list_outbox(self, limit: int = 50) -> list[dict]:
+         return await self._run(self._list_outbox, _limit(limit))
+diff --git a/tests/test_transport.py b/tests/test_transport.py
+--- a/tests/test_transport.py
++++ b/tests/test_transport.py
+@@ -2,7 +2,9 @@
+ 
+ import asyncio
+ import json
++import tempfile
+ import unittest
++from unittest.mock import patch
+ 
+ from aiohttp import web
+ 
+@@ -262,6 +264,76 @@
+         self.assertNotIn("test-secret", snapshot)
+         self.assertNotIn("access_token", snapshot)
+ 
++    async def test_three_step_send_defers_only_explicit_rejections_and_keeps_peer_order(self):
++        attempts, accepted = {}, []
++        async def action(ws, value):
++            label = value["params"]["message"][0]["data"]["text"]
++            attempts[label] = attempts.get(label, 0) + 1
++            if attempts[label] == 1:
++                await ws.send_json({"status": "failed", "retcode": 1429, "execution": "rejected",
++                    "retryable": True, "retry_after_ms": 20, "echo": value["echo"]})
++            else:
++                accepted.append(label)
++                await ws.send_json({"status": "ok", "retcode": 0, "data": {"message_id": len(accepted)}, "echo": value["echo"]})
++        self.on_action = action
++        client = await self.client()
++        results = await asyncio.gather(*(client.send_message("group", "77", [{"type": "text", "data": {"text": text}}])
++                                         for text in ("cover", "file", "voice")))
++        self.assertEqual(accepted, ["cover", "file", "voice"])
++        self.assertEqual([item["message_id"] for item in results], [1, 2, 3])
++        self.assertEqual(client.snapshot()["safe_retries"], 3)
++        self.assertEqual(client.snapshot()["queued_writes"], 0)
++
++    async def test_unknown_response_and_unstructured_limits_are_never_retried(self):
++        async def action(ws, value):
++            if value["action"] == "send_private_msg_async":
++                await ws.send_json({"status": "async", "retcode": 0, "echo": value["echo"]})
++                return
++            unknown = value["action"] == "send_private_msg"
++            await ws.send_json({"status": "failed", "retcode": 1504 if unknown else 1429,
++                "execution": "unknown" if unknown else None, "retryable": True,
++                "retry_after_ms": 1, "echo": value["echo"]})
++        self.on_action = action
++        client = await self.client()
++        for name, uncertain in (("send_private_msg", True), ("upload_private_file", False), ("send_private_msg_async", True)):
++            with self.assertRaises(OneBotError) as raised:
++                await client.call(name, {"user_id": "42"})
++            self.assertEqual(raised.exception.uncertain, uncertain)
++        self.assertEqual(len(self.actions), 3)
++        self.assertEqual(client.snapshot()["safe_retries"], 0)
++
++    async def test_stop_interrupts_deferred_actions_before_resubmission(self):
++        async def action(ws, value):
++            await ws.send_json({"status": "failed", "retcode": 1429, "execution": "rejected",
++                "retryable": True, "retry_after_ms": 1000, "echo": value["echo"]})
++        self.on_action = action
++        client = await self.client()
++        pending = asyncio.create_task(client.call("send_private_msg", {"user_id": "42"}))
++        await until(lambda: client.snapshot()["safe_retries"] == 1)
++        await client.stop()
++        with self.assertRaises(OneBotError) as raised:
++            await pending
++        self.assertFalse(raised.exception.uncertain)
++        self.assertEqual(len(self.actions), 1)
++
++    async def test_media_preparation_cannot_reorder_same_peer_and_missing_files_never_send(self):
++        with tempfile.TemporaryDirectory() as directory:
++            client = await self.client(media_directory=directory)
++            original = client._media.prepare
++            def prepare(action, params, echo, timeout):
++                import time
++                if params["message"][0]["data"].get("text") == "first":
++                    time.sleep(0.05)
++                return original(action, params, echo, timeout)
++            with patch.object(client._media, "prepare", side_effect=prepare):
++                await asyncio.gather(*(client.send_message("group", "77", [{"type": "text", "data": {"text": label}}])
++                                       for label in ("first", "second", "third")))
++            self.assertEqual([item["params"]["message"][0]["data"]["text"] for item in self.actions], ["first", "second", "third"])
++            with self.assertRaises(OneBotError) as raised:
++                await client.call("upload_group_file", {"group_id": "77", "file": directory + "/missing.zip"}, timeout=90)
++            self.assertFalse(raised.exception.uncertain)
++            self.assertEqual(len(self.actions), 3)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tests/test_native_extensions.py b/tests/test_native_extensions.py
+--- a/tests/test_native_extensions.py
++++ b/tests/test_native_extensions.py
+@@ -33,7 +33,7 @@
+         if action=='get_group_info':return {'group_name':'Test group','member_count':3,'max_member_count':200}
+         if action=='get_msg':return {'group_id':self.message_group,'message_type':'group','sender':{'user_id':self.message_sender}}
+         return {}
+-    async def send_message(self,typ,target,segments):
++    async def send_message(self,typ,target,segments,timeout=None):
+         self.sent.append((typ,target,copy.deepcopy(segments)))
+         if self.fail_send:raise OneBotError('test send unknown',uncertain=True)
+         return {'message_id':str(1000+len(self.sent))}
+diff --git a/tests/test_app_plugins.py b/tests/test_app_plugins.py
+--- a/tests/test_app_plugins.py
++++ b/tests/test_app_plugins.py
+@@ -47,7 +47,7 @@
+     def snapshot(self):
+         return {"connected": False, "state": "test"}
+ 
+-    async def send_message(self, message_type, target, segments):
++    async def send_message(self, message_type, target, segments, timeout=None):
+         self.sent.append((message_type, target, segments))
+         raise AssertionError("HTTP isolated tests must never send QQ messages")
+ 
+diff --git a/yukino_core/core.py b/yukino_core/core.py
+--- a/yukino_core/core.py
++++ b/yukino_core/core.py
+@@ -505,11 +505,11 @@
+                 key='group_id' if event['message_type']=='group' else 'user_id'
+                 data=await self.transport.call('upload_'+event['message_type']+'_file', {key:target,'file':file['file'],'name':file['name']},timeout=90)
+             else:
+-                if any(s.get('type')=='record' for s in segments):
++                if any(s.get('type') in ('image', 'record', 'video') for s in segments):
+                     data=await self.transport.send_message(event['message_type'],target,segments,timeout=90)
+                 else:data = await self.transport.send_message(event["message_type"], target, segments)
+             message_id = str((data or {}).get("message_id", ""))
+-            await self.store.outbox_mark(row["id"], "sent", message_id)
++            await self.store.outbox_mark(row["id"], "sent", message_id, receipt=data if isinstance(data, dict) else None)
+             if epoch is None or self.epochs[event["session_id"]] == epoch:
+                 if event.get("post_type") == "notice":
+                     await self.store.mark_event(event["event_id"], "notice_replied")
+diff --git a/tests/test_core.py b/tests/test_core.py
+--- a/tests/test_core.py
++++ b/tests/test_core.py
+@@ -59,7 +59,7 @@
+         self.release.set()
+         self.error = None
+ 
+-    async def send_message(self, message_type, target_id, segments):
++    async def send_message(self, message_type, target_id, segments, timeout=None):
+         self.sent.append((message_type, target_id, copy.deepcopy(segments)))
+         self.started.set()
+         await self.release.wait()
+diff --git a/yukino_core/shared_media.py b/yukino_core/shared_media.py
+new file mode 100644
+--- /dev/null
++++ b/yukino_core/shared_media.py
+@@ -0,0 +1,192 @@
++"""Bounded media references for a bridge mounted on the same host.
++
++Each producer owns a separate directory. Random .ready files are atomically
++completed before submission; future mtimes are expiry leases that survive restart.
++"""
++from __future__ import annotations
++
++import base64
++import copy
++import json
++import os
++from pathlib import Path
++import re
++import threading
++import time
++from urllib.parse import unquote, urlsplit
++import uuid
++
++
++class MediaPreparationError(ValueError):
++    def __init__(self, message, code="media_unavailable"):
++        super().__init__(message)
++        self.code = code
++
++
++class SharedMediaSpool:
++    def __init__(self, directory, bridge_path=None, *, max_request_bytes=2 * 1024 * 1024 - 512,
++                 max_file_bytes=64 * 1024 * 1024, max_total_bytes=1024 * 1024 * 1024,
++                 retention_seconds=900, max_action_bytes=256 * 1024 * 1024):
++        self.directory = Path(directory).resolve()
++        self.bridge_path = str(bridge_path or self.directory).rstrip("/\\")
++        if min(max_request_bytes, max_file_bytes, max_total_bytes, retention_seconds, max_action_bytes) <= 0:
++            raise ValueError("Media limits must be positive")
++        self.max_request_bytes, self.max_file_bytes = max_request_bytes, max_file_bytes
++        self.max_total_bytes, self.retention_seconds = max_total_bytes, retention_seconds
++        self.max_action_bytes = max_action_bytes
++        self._lock = threading.RLock()
++        self._active = set()
++
++    @staticmethod
++    def request_bytes(action, params, echo):
++        return len(json.dumps({"action": action, "params": params, "echo": echo}, ensure_ascii=False,
++                              separators=(",", ":"), allow_nan=False).encode("utf-8"))
++
++    def _clean(self):
++        now, total = time.time(), 0
++        for path in self.directory.iterdir():
++            if not re.fullmatch(r"[a-f0-9]{32}\.(ready|part)", path.name) or path.is_symlink():
++                continue
++            try:
++                stat = path.stat()
++                if path not in self._active and stat.st_mtime <= now:
++                    path.unlink()
++                else:
++                    total += stat.st_size
++            except FileNotFoundError:
++                pass
++        return total
++
++    def prepare(self, action, params, echo, timeout):
++        result = copy.deepcopy(params)
++        slots = []
++
++        def visit(segments, depth=0):
++            if segments is None:
++                return
++            if depth > 8:
++                raise MediaPreparationError("Forward nesting exceeds eight levels", "invalid_media")
++            if not isinstance(segments, list):
++                return  # CQ strings are left intact; the final byte limit still applies.
++            for segment in segments:
++                if not isinstance(segment, dict) or not isinstance(segment.get("data"), dict):
++                    raise MediaPreparationError("Invalid media segment", "invalid_media")
++                kind, data = segment.get("type"), segment["data"]
++                if kind in ("image", "record", "video", "file"):
++                    slots.append((data, "file"))
++                if kind == "video" and "thumb" in data:
++                    slots.append((data, "thumb"))
++                if kind == "node":
++                    visit(data.get("content"), depth + 1)
++
++        visit(result.get("message"))
++        visit(result.get("messages"))
++        if action.startswith("upload_") or action == "set_qq_avatar":
++            slots.append((result, "file"))
++        if len(slots) > 200:
++            raise MediaPreparationError("Too many media attachments", "media_limit")
++        externalize = self.request_bytes(action, result, echo) > self.max_request_bytes
++        sources, action_bytes = [], 0
++        for data, key in slots:
++            value = data.get(key)
++            if not isinstance(value, str) or not value:
++                raise MediaPreparationError("A required attachment is missing", "media_missing")
++            if value.startswith(("http://", "https://")):
++                continue
++            if value.startswith("base64://"):
++                if (len(value) - 9) * 3 // 4 > self.max_file_bytes + 2:
++                    raise MediaPreparationError("Attachment exceeds the file limit", "media_limit")
++                try:
++                    source = base64.b64decode(value[9:], validate=True)
++                except (ValueError, UnicodeError) as error:
++                    raise MediaPreparationError("Invalid base64 attachment", "invalid_media") from error
++                size = len(source)
++            else:
++                parts = urlsplit(value)
++                if parts.scheme and parts.scheme != "file" and not re.match(r"^[A-Za-z]:[\\/]", value):
++                    raise MediaPreparationError("Unsupported attachment reference", "invalid_media")
++                if parts.scheme == "file" and parts.netloc not in ("", "localhost"):
++                    raise MediaPreparationError("Remote file URI is not allowed", "invalid_media")
++                source = Path(unquote(parts.path) if parts.scheme == "file" else value)
++                if os.name == "nt" and parts.scheme == "file" and re.match(r"^/[A-Za-z]:", str(source)):
++                    source = Path(str(source)[1:])
++                try:
++                    source = source.resolve(strict=True)
++                    if not source.is_file():
++                        raise OSError("not a file")
++                    size = source.stat().st_size
++                    with source.open("rb"):
++                        pass
++                except (OSError, ValueError) as error:
++                    raise MediaPreparationError("Required local attachment is unreadable", "media_missing") from error
++            action_bytes += size
++            if size > self.max_file_bytes or action_bytes > self.max_action_bytes:
++                raise MediaPreparationError("Attachment size budget exceeded", "media_limit")
++            if externalize or isinstance(source, Path):
++                sources.append((data, key, source))
++
++        paths = []
++        with self._lock:
++            self.directory.mkdir(parents=True, exist_ok=True)
++            total = self._clean()
++            try:
++                staged_bytes = 0
++                for data, key, source in sources:
++                    name = uuid.uuid4().hex
++                    part, ready = self.directory / (name + ".part"), self.directory / (name + ".ready")
++                    try:
++                        size = 0
++                        with part.open("xb") as output:
++                            os.chmod(part, 0o640)
++                            if isinstance(source, bytes):
++                                chunks = (source,)
++                                stream = None
++                            else:
++                                stream = source.open("rb")
++                                chunks = iter(lambda: stream.read(65536), b"")
++                            try:
++                                for chunk in chunks:
++                                    size += len(chunk)
++                                    if size > self.max_file_bytes or total + size > self.max_total_bytes or staged_bytes + size > self.max_action_bytes:
++                                        raise MediaPreparationError("Shared media quota exceeded", "media_quota")
++                                    output.write(chunk)
++                            finally:
++                                if stream is not None:
++                                    stream.close()
++                            output.flush()
++                            os.fsync(output.fileno())
++                        expiry = time.time() + timeout + self.retention_seconds
++                        os.utime(part, (expiry, expiry))
++                        os.replace(part, ready)
++                    finally:
++                        part.unlink(missing_ok=True)
++                    self._active.add(ready)
++                    paths.append(ready)
++                    total += size
++                    staged_bytes += size
++                    separator = "\\" if "\\" in self.bridge_path and "/" not in self.bridge_path else "/"
++                    data[key] = self.bridge_path + separator + ready.name
++                if self.request_bytes(action, result, echo) > self.max_request_bytes:
++                    raise MediaPreparationError("Request exceeds the UTF-8 frame limit after staging", "request_too_large")
++            except Exception:
++                self.finish(paths, "rejected")
++                raise
++        return result, paths
++
++    def finish(self, paths, outcome):
++        with self._lock:
++            for path in paths:
++                self._active.discard(path)
++                try:
++                    if outcome == "rejected":
++                        path.unlink(missing_ok=True)
++                    else:
++                        expiry = time.time() + (self.retention_seconds if outcome == "unknown" else 30)
++                        os.utime(path, (expiry, expiry))
++                except OSError:
++                    pass
++
++    def cleanup(self):
++        with self._lock:
++            if self.directory.exists():
++                self._clean()
+diff --git a/tests/test_bridge_migration.py b/tests/test_bridge_migration.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_bridge_migration.py
+@@ -0,0 +1,100 @@
++"""Media and receipt regression tests; no QQ account or network is used."""
++import base64
++import copy
++import hashlib
++import os
++from pathlib import Path
++import tempfile
++import time
++import unittest
++
++from yukino_core.shared_media import MediaPreparationError, SharedMediaSpool
++from yukino_core.store import Store
++
++
++class SharedMediaTests(unittest.TestCase):
++    def setUp(self):
++        self.temp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.temp.cleanup)
++        self.root = Path(self.temp.name)
++
++    def test_aggregate_forward_and_video_thumbnail_are_staged_without_reordering(self):
++        binary = b"media-sample" * 100
++        encoded = "base64://" + base64.b64encode(binary).decode()
++        original = {"group_id": "77", "messages": [
++            {"type": "node", "data": {"user_id": "42", "nickname": "first", "content": [
++                {"type": "text", "data": {"text": "保留封面与评论"}},
++                {"type": "image", "data": {"file": encoded, "summary": "cover"}}]}},
++            {"type": "node", "data": {"user_id": "42", "nickname": "second", "content": [
++                {"type": "video", "data": {"file": encoded, "thumb": encoded}}]}}]}
++        snapshot = copy.deepcopy(original)
++        spool = SharedMediaSpool(self.root, "/media/core", max_request_bytes=1400)
++        params, paths = spool.prepare("send_group_forward_msg", original, "echo", 120)
++        self.assertEqual(original, snapshot)
++        self.assertEqual(len(paths), 3)
++        self.assertLess(spool.request_bytes("send_group_forward_msg", params, "echo"), 1400)
++        self.assertEqual(params["messages"][0]["data"]["content"][0]["data"]["text"], "保留封面与评论")
++        video = params["messages"][1]["data"]["content"][0]["data"]
++        self.assertTrue(video["file"].startswith("/media/core/"))
++        self.assertTrue(video["thumb"].startswith("/media/core/"))
++        for path in paths:
++            self.assertEqual(hashlib.sha256(path.read_bytes()).digest(), hashlib.sha256(binary).digest())
++        spool.finish(paths, "unknown")
++        SharedMediaSpool(self.root).cleanup()
++        self.assertTrue(all(path.exists() for path in paths))
++        for path in paths:
++            os.utime(path, (time.time() - 1, time.time() - 1))
++        SharedMediaSpool(self.root).cleanup()
++        self.assertFalse(any(path.exists() for path in paths))
++
++    def test_small_inline_media_remains_inline_and_missing_required_files_abort(self):
++        spool = SharedMediaSpool(self.root)
++        params, paths = spool.prepare("send_private_msg", {"message": [{"type": "image", "data": {"file": "base64://aGVsbG8="}}]}, "e", 15)
++        self.assertEqual(paths, [])
++        self.assertEqual(params["message"][0]["data"]["file"], "base64://aGVsbG8=")
++        with self.assertRaises(MediaPreparationError) as raised:
++            spool.prepare("upload_group_file", {"file": str(self.root / "missing.zip")}, "e", 90)
++        self.assertEqual(raised.exception.code, "media_missing")
++        self.assertEqual(list(self.root.iterdir()), [])
++
++    def test_quota_and_utf8_metadata_overflow_leave_no_partial_uploads(self):
++        source = self.root / "input.bin"
++        source.write_bytes(b"123456")
++        output = self.root / "output"
++        spool = SharedMediaSpool(output, max_total_bytes=5)
++        with self.assertRaises(MediaPreparationError):
++            spool.prepare("upload_group_file", {"file": str(source)}, "e", 90)
++        self.assertEqual(list(output.iterdir()), [])
++        spool = SharedMediaSpool(output, max_request_bytes=1024)
++        with self.assertRaises(MediaPreparationError):
++            spool.prepare("send_private_msg", {"message": [{"type": "text", "data": {"text": "雪" * 500}},
++                {"type": "image", "data": {"file": str(source)}}]}, "e", 15)
++        self.assertEqual(list(output.iterdir()), [])
++
++
++class ReceiptTests(unittest.IsolatedAsyncioTestCase):
++    async def test_group_file_id_is_persisted_separately_and_cannot_be_recalled_as_message(self):
++        with tempfile.TemporaryDirectory() as temp:
++            file = Path(temp) / "store.sqlite"
++            store = Store(file)
++            await store.open()
++            row = await store.outbox_prepare("file-event", "g:77", [{"type": "file", "data": {"file": "shared.zip"}}])
++            await store.outbox_claim(row["id"])
++            await store.outbox_mark(row["id"], "sent", receipt={"file_id": "group-file"})
++            forward = await store.outbox_prepare("forward-event", "g:77", [])
++            await store.outbox_claim(forward["id"])
++            await store.outbox_mark(forward["id"], "sent", receipt={"message_id": 123, "forward_id": "forward-resource"})
++            await store.close()
++            store = Store(file)
++            await store.open()
++            try:
++                rows = await store.list_outbox()
++                self.assertEqual(rows[0]["forward_id"], "forward-resource")
++                self.assertTrue(rows[0]["can_recall"])
++                self.assertEqual(rows[1]["message_id"], "")
++                self.assertEqual(rows[1]["file_id"], "group-file")
++                self.assertEqual(rows[1]["receipt_kind"], "file")
++                self.assertFalse(rows[1]["can_recall"])
++                self.assertFalse(await store.is_bot_message("g:77", "group-file"))
++            finally:
++                await store.close()
+diff --git a/docs/YUKINOBRIDGE.md b/docs/YUKINOBRIDGE.md
+new file mode 100644
+--- /dev/null
++++ b/docs/YUKINOBRIDGE.md
+@@ -0,0 +1,30 @@
++# YukinoBridge 原生通道适配
++
++发送入口 `OneBotClient` 已支持同宿主机共享媒体目录，启用方式为：
++
++```text
++YUKINO_BRIDGE_MEDIA_DIRECTORY=/media/core
++YUKINO_BRIDGE_MEDIA_PATH=/media/core
++```
++
++Core 以可写方式挂载其独占子目录，YukinoBridge 以只读方式挂载相同媒体。桥接 `mediaRoots` 仅包含实际子目录。默认 Core UID/GID 为 10001；桥接 UID 1654 需要加入共享 GID，文件权限为 0640，父目录应允许该组遍历和读取。不要将多个写入进程指向同一子目录。
++
++按完整 UTF-8 请求大小检查大附件，处理图片、语音、视频、缩略图、独立文件及嵌套转发。小内嵌媒体维持原方式；大附件使用原子完成的随机 `.ready` 文件。本地文件复制到共享目录后提交，任何必需本地附件缺失都会在提交前失败。默认每文件 64 MiB、每动作 256 MiB、目录 1 GiB，未知结果保留 900 秒，成功后保留 30 秒。清理识别到期时间；外部工具不得提前删除尚未完成的文件。
++
++原生 1429 必须同时有 `execution: rejected`、`retryable: true` 才有限延期。会话队列最多 256 个写入等待者，累计延期最多 10 秒、16 次，受动作总预算约束；停止、取消和换连接后不重交。超时、断连及 `execution: unknown` 保持 outbox unknown，不自动重放。
++
++信封的 `timeout_ms` 向桥接传递包含排队的剩余预算。普通发送使用连接设置，图片/语音/视频和上传 90 秒，转发 120 秒；桥接建议 15 / 80 / 110 秒、排队 5 秒。其他 OneBot 上游可忽略该扩展字段。
++
++outbox 新增 `file_id`、`forward_id` 和有限的回执数据；`message_id` 保留原语义。群文件只有文件 ID 时 `receipt_kind: file`、`can_recall: false`，不会作为 QQ 消息 ID 参与撤回。原数据库升级为增量加列，旧消息和状态继续读取。
++
++快照增加延期次数、未知结果、队列、媒体准备和排队耗时。原图读取失败与网页模型上传失败应分别验收。
++
++回归验证：
++
++```sh
++python -m unittest tests.test_bridge_migration tests.test_transport tests.test_store tests.test_core tests.test_rich_output tests.test_qq_extras tests.test_video_links
++python -m unittest discover -s tests -p test_group_quote_reply.py
++python -m unittest discover -s tests -p test_webpage_preview.py
++```
++
++YukinoBridge 仓库的 `scripts/core-contract.mjs` 可启动隔离模拟 QQ 边界并使用本项目真实客户端验证 Bearer、事件、引用、媒体哈希、文件和顺序，不连接真实 QQ。完整部署和切换仍以桥接仓库 `docs/snowluma-migration.md` 及 QQ 客户端端到端结果为准。

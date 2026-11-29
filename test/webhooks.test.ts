@@ -31,6 +31,6 @@ test('failed webhook enters dead letter queue and can be retried', async t => {
   const { server } = await setup(t, { webhooks: [{ id: 'receiver', botId: 'alpha', url: `http://127.0.0.1:${(receiver.address() as AddressInfo).port}`, maxAttempts: 1 }] });
   server.runtime.ingest('alpha', sample()); await eventually(() => server.runtime.store.deadLetters().length === 1);
   const id = Number(server.runtime.store.deadLetters()[0]!.id); fail = false;
-  assert.ok(server.runtime.store.retryDelivery(id));
+  assert.ok(server.runtime.retryDelivery(id));
   await eventually(() => server.runtime.store.stats().pendingDeliveries === 0, 3000); assert.equal(server.runtime.store.deadLetters().length, 0);
 });

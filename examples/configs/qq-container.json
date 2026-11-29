@@ -1,0 +1,24 @@
+{
+  "host": "0.0.0.0",
+  "allowRemote": true,
+  "port": 5700,
+  "apiToken": "env:YUKINOBRIDGE_API_TOKEN",
+  "adminToken": "env:YUKINOBRIDGE_ADMIN_TOKEN",
+  "database": "/app/data/yukinobridge.sqlite",
+  "actionTimeoutMs": 15000,
+  "mediaActionTimeoutMs": 80000,
+  "forwardActionTimeoutMs": 110000,
+  "actionQueueTimeoutMs": 5000,
+  "bots": [{
+    "id": "main",
+    "selfId": 123456789,
+    "type": "qq",
+    "assemblyPath": "/app/native/qq/YukinoBridge.QQ.dll",
+    "dataDirectory": "/app/data/accounts",
+    "sessionKeyEnv": "YUKINOBRIDGE_SESSION_KEY",
+    "autoLogin": false,
+    "mediaRoots": ["/media/core", "/media/video", "/media/manga"],
+    "mediaUrlOrigins": [],
+    "maxMediaBytes": 67108864
+  }]
+}

@@ -76,17 +76,17 @@ export class WebSocketDriver implements Driver {
       }
     });
   }
-  call(request: ActionRequest, signal?: AbortSignal): Promise<ActionResponse> {
+  call(request: ActionRequest, signal?: AbortSignal, timeoutMs = this.timeoutMs): Promise<ActionResponse> {
     const ws = this.socket;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new BotError(1503, '上游未连接'));
-    if (signal?.aborted) return Promise.reject(new BotError(1503, '操作已取消'));
+    if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new BotError(1503, '上游未连接', { execution: 'rejected', retryable: false }));
+    if (signal?.aborted) return Promise.reject(new BotError(1503, '操作已取消', { execution: 'rejected', retryable: false }));
     if (this.pending.size >= 1024 || ws.bufferedAmount > this.maxPayload * 4)
       return Promise.reject(new BotError(1429, '上游连接背压限制'));
     const echo = randomUUID();
     return new Promise((resolve, reject) => {
       const remove = () => { const p = this.pending.get(echo); if (p) { clearTimeout(p.timer); p.cleanup(); this.pending.delete(echo); } };
       const abort = () => { remove(); reject(new BotError(1503, '操作已取消')); };
-      const timer = setTimeout(() => { remove(); reject(new BotError(1504, '上游动作超时；执行结果未知，未自动重试')); }, this.timeoutMs);
+      const timer = setTimeout(() => { remove(); reject(new BotError(1504, '上游动作超时；执行结果未知，未自动重试', { execution: 'unknown', retryable: false })); }, timeoutMs);
       this.pending.set(echo, { resolve, reject, timer, cleanup: () => signal?.removeEventListener('abort', abort) });
       signal?.addEventListener('abort', abort, { once: true });
       ws.send(JSON.stringify({ action: request.action, params: request.params ?? {}, echo }), error => {

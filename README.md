@@ -2,7 +2,7 @@
 
 面向 QQ 的多账号 OneBot 11 运行时与机器人开发框架。TypeScript + Node.js 原生 HTTP + WebSocket + SQLite，附本地管理控制台、插件 SDK 和集成测试。
 
-**当前为 0.1.0 开发中的框架基础版本。** 工作区新增基于 `Lagrange.Core/2.1.3` 的实验性 QQ 原生驱动，通过本地 .NET 子进程映射登录、消息、媒体与部分群管理；也可连接已有 OneBot 协议端。原生路径已通过离线集成与自检，尚未完成真实账号端到端验收。没有 QQ 客户端注入代码或独立编写的 QQ 协议栈。详见 [原生 QQ 接入](docs/native-qq.md) 和 [功能与证据矩阵](docs/parity.md)。
+**当前为 0.2.0 预发行版本。** 包含基于 `Lagrange.Core/2.1.3` 的实验性 QQ 原生驱动，通过本地 .NET 子进程映射登录、消息、媒体与部分群管理；也可连接已有 OneBot 协议端。原生路径已通过离线集成与自检，尚未完成真实账号端到端验收。没有 QQ 客户端注入代码或独立编写的 QQ 协议栈。详见 [原生 QQ 接入](docs/native-qq.md) 和 [功能与证据矩阵](docs/parity.md)。
 
 ## 立即运行
 
@@ -23,7 +23,7 @@ macOS / Linux 使用 `npm` 即可。Windows PowerShell 如果禁止 `.ps1` 脚�
 
 ## 下载发行包
 
-[GitHub Releases](https://github.com/Le672/yukinobridge/releases) 提供包含编译产物和生产依赖的 ZIP / tar.gz 运行包。安装 Node.js 24.2+ 后，解压并执行 `node dist/cli.js --demo` 即可，无需安装依赖或编译；压缩包不含 Node.js。详见 [运行包使用说明](docs/distribution.md)。私有仓库的发行附件需要仓库访问权限。
+[GitHub Releases](https://github.com/Le672/yukinobridge/releases) 提供包含编译产物、生产依赖及原生 QQ 程序集的 ZIP / tar.gz 运行包。安装 Node.js 24.2+ 后，解压并执行 `node dist/cli.js --demo` 即可，无需安装依赖或编译；原生 QQ 另需 .NET 10。压缩包不含 Node.js 或 .NET 运行时。详见 [运行包使用说明](docs/distribution.md)。
 
 ## 已实现
 
@@ -44,7 +44,7 @@ macOS / Linux 使用 `npm` 即可。Windows PowerShell 如果禁止 `.ps1` 脚�
 
 ## 实验性原生 QQ 登录
 
-从源码安装 .NET SDK 后执行 `npm.cmd run native:build` 和 `npm.cmd run native:test`，使用 `examples/configs/qq.json` 配置 `type: "qq"`、自己的 QQ 号及会话密钥环境变量，再从控制台“QQ 登录”发起扫码。完整启动命令、密钥保管、动作范围与验证边界见 [原生 QQ 接入](docs/native-qq.md)。当前发行运行包不包含该原生组件。
+从源码安装 .NET SDK 后执行 `npm.cmd run native:build` 和 `npm.cmd run native:test`；0.2.0 运行包已包含原生组件，只需 .NET 10 运行时。使用 `examples/configs/qq.json` 配置 `type: "qq"`、自己的 QQ 号及会话密钥环境变量，再从控制台“QQ 登录”发起扫码。完整启动命令、密钥保管、动作范围与验证边界见 [原生 QQ 接入](docs/native-qq.md)。
 
 ## 连接真实协议端
 
@@ -120,7 +120,9 @@ npm.cmd run verify
 
 执行严格类型检查、自动化测试、构建和编译产物冒烟测试。覆盖 HTTP、双向 WS、echo、账号隔离、HMAC、快速回复、超时无重复发送、重连、事件重放、插件回滚、自定义驱动、持久化、前端表单和关闭。测试使用模拟 OneBot 服务，不证明真实 QQ 版本兼容。实际执行记录见 [validation.md](docs/validation.md)。
 
-Windows/Linux、Node 24/26 四组 GitHub Actions CI 已通过。另提供 `Dockerfile` 和 `compose.yaml`；Docker 内需设置 `host: "0.0.0.0"`、`allowRemote: true`，宿主映射默认只绑定 `127.0.0.1`。容器中 `127.0.0.1` 指向容器自身，上游地址必须改为可达的宿主或服务地址；不能直接照抄本机示例。Docker 镜像构建和容器联调尚未验证。
+基线版本的 Windows/Linux、Node 24/26 四组 GitHub Actions CI 已通过。`Dockerfile` 已包含 Node + .NET 10 原生组件，并增加 Linux 镜像离线冒烟 CI；本次本机没有 Docker，新增容器检查尚待执行。WS 部署使用 `compose.yaml`，原生隔离部署使用 `compose.native.yaml` 与 `examples/configs/qq-container.json`。容器内监听需设置 `host: "0.0.0.0"`、`allowRemote: true`，宿主映射默认只绑定回环地址。
+
+[SnowLuma 替换实施](docs/snowluma-migration.md) 包含 Core 大媒体引用、超时与安全延期、分类回执、调用方授权、备份、切换和回退流程；[契约表](docs/qq-contract.md) 列出真实账号待验收项与 SDK 事件缺口。
 
 维护者可在干净的已提交工作区执行 `npm run release:package`，生成 `artifacts/release/v<version>/` 下的运行包、源码包、构建清单和 SHA-256。打包需要 Git、tar，以及 Linux/macOS 下的 zip 命令；脚本会安装并校验生产依赖，并对运行包做自检。版本对应输出目录已存在时拒绝覆盖。
 

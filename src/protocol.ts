@@ -4,7 +4,7 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 export type Params = Record<string, unknown>;
 export interface Segment { type: string; data: Record<string, unknown> }
 export type Message = string | Segment[];
-export interface ActionRequest { action: string; params?: Params; echo?: unknown }
+export interface ActionRequest { action: string; params?: Params; echo?: unknown; timeout_ms?: number }
 export interface ActionResponse {
   status: 'ok' | 'async' | 'failed'; retcode: number; data: unknown;
   message?: string; wording?: string; echo?: unknown;
@@ -20,17 +20,18 @@ export interface OneBotEvent {
 export const requestSchema = z.object({
   action: z.string().min(1).max(160).regex(/^[\w.-]+$/),
   params: z.record(z.string(), z.unknown()).optional(), echo: z.unknown().optional(),
+  timeout_ms: z.number().int().min(1).max(300000).optional(),
 }).passthrough();
 export const eventSchema = z.object({
   time: z.number().finite(), self_id: z.number().int().positive(), post_type: z.string().min(1),
 }).passthrough();
 
 export class BotError extends Error {
-  constructor(public readonly code: number, message: string) { super(message); this.name = 'BotError'; }
+  constructor(public readonly code: number, message: string, public readonly details: Params = {}) { super(message); this.name = 'BotError'; }
 }
 export function ok(data: unknown = null): ActionResponse { return { status: 'ok', retcode: 0, data }; }
-export function failed(code: number, message: string): ActionResponse {
-  return { status: 'failed', retcode: code, data: null, message, wording: message };
+export function failed(code: number, message: string, details: Params = {}): ActionResponse {
+  return { ...details, status: 'failed', retcode: code, data: null, message, wording: message };
 }
 export function isResponse(value: unknown): value is ActionResponse {
   if (!value || typeof value !== 'object') return false;

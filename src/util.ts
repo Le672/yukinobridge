@@ -56,18 +56,32 @@ export class ActionQueue {
   constructor(private readonly concurrency: number, private readonly capacity: number) {}
   get size(): number { return this.waiting.length; }
   get running(): number { return this.active; }
-  run<T>(task: () => Promise<T>): Promise<T> {
-    if (this.closed) return Promise.reject(new BotError(1503, '运行时正在关闭'));
+  run<T>(task: () => Promise<T>, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<T> {
+    const details = { execution: 'rejected', phase: 'queue', retryable: false };
+    if (this.closed || options.signal?.aborted) return Promise.reject(new BotError(1503, '运行时正在关闭', details));
     if (this.active >= this.concurrency && this.waiting.length >= this.capacity)
-      return Promise.reject(new BotError(1429, '动作队列已满'));
+      return Promise.reject(new BotError(1429, '动作队列已满', { ...details, retryable: true, retry_after_ms: 250, reason: 'queue_capacity' }));
     return new Promise<T>((resolve, reject) => {
+      let timer: NodeJS.Timeout | undefined;
+      const dispose = () => { clearTimeout(timer); options.signal?.removeEventListener('abort', abort); };
+      const cancel = (error: BotError) => {
+        const at = this.waiting.indexOf(entry);
+        if (at >= 0) { this.waiting.splice(at, 1); dispose(); reject(error); }
+      };
+      const abort = () => cancel(new BotError(1503, '排队动作已取消', details));
       const run = () => {
+        dispose();
         this.active++;
         Promise.resolve().then(task).then(resolve, reject).finally(() => {
           this.active--; this.waiting.shift()?.run();
         });
       };
-      if (this.active < this.concurrency) run(); else this.waiting.push({ run, reject });
+      const entry = { run, reject: (error: unknown) => { dispose(); reject(error); } };
+      if (this.active < this.concurrency) run(); else {
+        this.waiting.push(entry);
+        if (options.timeoutMs !== undefined) timer = setTimeout(() => cancel(new BotError(1504, '动作排队超时，尚未提交', details)), options.timeoutMs);
+        options.signal?.addEventListener('abort', abort, { once: true });
+      }
     });
   }
   close(): void {

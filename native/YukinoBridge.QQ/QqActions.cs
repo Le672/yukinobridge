@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Diagnostics;
 using Lagrange.Core.Common;
 using Lagrange.Core.Common.Entity;
 using Lagrange.Core.Common.Interface;
@@ -12,7 +13,7 @@ internal sealed partial class QqBridge
 {
     internal static readonly string[] OutgoingSegments = ["text", "at", "reply", "image", "record", "video", "json", "forward", "node"];
     internal static readonly string[] Actions = [
-        "get_status", "get_version_info", "get_login_info", "can_send_image", "can_send_record",
+        "get_status", "get_version_info", "get_login_info", "get_image", "can_send_image", "can_send_record",
         "send_private_msg", "send_group_msg", "send_msg", "delete_msg", "get_msg", "get_forward_msg",
         "send_group_forward_msg", "send_private_forward_msg", "send_forward_msg", "get_group_msg_history", "get_friend_msg_history",
         "get_friend_list", "get_stranger_info", "get_group_list", "get_group_info", "get_group_member_list", "get_group_member_info",
@@ -29,22 +30,33 @@ internal sealed partial class QqBridge
     {
         if (!Actions.Contains(action, StringComparer.Ordinal)) throw new BridgeException(1404, $"Native QQ action is not implemented: {action}");
         if (action == "get_status") return new { online = context!.IsOnline && context.BotUin == selfId, good = context.IsOnline && context.BotUin == selfId };
-        if (action == "get_version_info") return new { app_name = "YukinoBridge.QQ", app_version = "0.1.0-dev", protocol_version = "v11", sdk = "Lagrange.Core/2.1.3" };
+        if (action == "get_version_info") return new { app_name = "YukinoBridge.QQ", app_version = "0.2.0", protocol_version = "v11", sdk = "Lagrange.Core/2.1.3" };
         if (action is "can_send_image" or "can_send_record") return new { yes = true };
-        if (!context!.IsOnline || context.BotUin != selfId) throw new BridgeException(1503, "QQ account is offline or not authenticated");
+        if (!context!.IsOnline || context.BotUin != selfId) throw new BridgeException(1503, "QQ account is offline or not authenticated", true, "admission", "offline");
         switch (action)
         {
-            case "get_login_info": return new { user_id = selfId, nickname = context.BotInfo?.Name ?? "" };
+             case "get_login_info": return new { user_id = selfId, nickname = context.BotInfo?.Name ?? "" };
+             case "get_image":
+                 string imageFile = p.Text("file");
+                 var knownImage = index!.FindImage(imageFile);
+                 // Resolve only an image observed by this account; never accept arbitrary paths/URLs.
+                 var imageMessage = await Resolve(knownImage.MessageId, true);
+                 codec!.Decode(imageMessage);
+                 var refreshedImage = index.FindImage(imageFile);
+                 if (string.IsNullOrEmpty(refreshedImage.Url)) throw new BridgeException(1404, "QQ image URL is unavailable");
+                 return new { file = imageFile, url = refreshedImage.Url };
             case "send_private_msg": case "send_group_msg": case "send_msg":
             case "send_group_forward_msg": case "send_private_forward_msg": case "send_forward_msg":
                 return await Send(action, p);
             case "get_msg": return codec!.Decode(await Resolve(checked((int)p.Number("message_id", max: int.MaxValue))));
             case "delete_msg": await context.RecallMessage(await Resolve(checked((int)p.Number("message_id", max: int.MaxValue)))); return null;
-            case "get_forward_msg":
-                var forward = new MultiMsgEntity(p.Text(p["id"] is null ? "message_id" : "id"));
-                bool isGroup = p.Flag("is_group", true);
-                var dummy = isGroup ? BotMessage.CreateCustomGroup(p.Number("group_id", 1), selfId, "", 0, new MessageChain())
-                    : BotMessage.CreateCustomFriend(selfId, "", selfId, "", 0, new MessageChain());
+             case "get_forward_msg":
+                string forwardId = p.Text(p["id"] is null ? "message_id" : "id");
+                var forward = new MultiMsgEntity(forwardId);
+                var forwardContext = index!.FindForward(forwardId);
+                bool isGroup = p.Flag("is_group", forwardContext?.Group ?? true);
+                var dummy = isGroup ? BotMessage.CreateCustomGroup(p.Number("group_id", forwardContext?.Peer ?? 1), selfId, "", 0, new MessageChain())
+                    : BotMessage.CreateCustomFriend(selfId, "", forwardContext?.Peer ?? selfId, "", 0, new MessageChain());
                 await forward.Postprocess(context, dummy);
                 return new { messages = forward.Messages.Select(message => codec!.Decode(message)).ToArray() };
             case "get_group_msg_history":
@@ -113,14 +125,25 @@ internal sealed partial class QqBridge
             case "get_group_root_files": return await Files(p.Number("group_id"), "/");
             case "get_group_files_by_folder": return await Files(p.Number("group_id"), p.Text("folder_id"));
             case "get_group_file_url": return new { url = await context.GroupFSDownload(p.Number("group_id"), p.Text("file_id")) };
-            case "upload_group_file":
-                using (var file = await media!.Read(p.Text("file"))) return new { file_id = await context.SendGroupFile(p.Number("group_id"), file, p.Text("name"), p.Text("folder", "/")) };
-            case "upload_private_file":
+             case "upload_group_file":
+                long groupUploadStarted = Stopwatch.GetTimestamp();
                 using (var file = await media!.Read(p.Text("file")))
                 {
-                    long user = p.Number("user_id");
-                    var uploaded = await context.SendFriendFile(user, file, p.Text("name"));
-                    return new { message_id = index!.Remember(user, false, uploaded.Sequence, selfId, uploaded.Time) };
+                    double prepare = Stopwatch.GetElapsedTime(groupUploadStarted).TotalMilliseconds;
+                    long submitted = Stopwatch.GetTimestamp();
+                    var result = new { file_id = await context.SendGroupFile(p.Number("group_id"), file, p.Text("name"), p.Text("folder", "/")) };
+                    return new ActionResult(result, prepare, Stopwatch.GetElapsedTime(submitted).TotalMilliseconds);
+                }
+             case "upload_private_file":
+                long privateUploadStarted = Stopwatch.GetTimestamp();
+                 using (var file = await media!.Read(p.Text("file")))
+                 {
+                     long user = p.Number("user_id");
+                    double prepare = Stopwatch.GetElapsedTime(privateUploadStarted).TotalMilliseconds;
+                    long submitted = Stopwatch.GetTimestamp();
+                     var uploaded = await context.SendFriendFile(user, file, p.Text("name"));
+                    return new ActionResult(new { message_id = index!.Remember(user, false, uploaded.Sequence, selfId, uploaded.Time) },
+                        prepare, Stopwatch.GetElapsedTime(submitted).TotalMilliseconds);
                 }
             case "delete_group_file": await context.GroupFSDelete(p.Number("group_id"), p.Text("file_id")); return null;
             case "create_group_file_folder": await context.GroupFSCreateFolder(p.Number("group_id"), p.Text("name"), p.Text("parent_id", "/")); return null;
@@ -169,8 +192,9 @@ internal sealed partial class QqBridge
         }
     }
 
-    private async Task<object> Send(string action, JsonObject p)
-    {
+     private async Task<object> Send(string action, JsonObject p)
+     {
+         long preparationStarted = Stopwatch.GetTimestamp();
         bool group = action.Contains("group", StringComparison.Ordinal) || (!action.Contains("private", StringComparison.Ordinal) && (p.Text("message_type", "") == "group" || p["group_id"] is not null));
         long peer = p.Number(group ? "group_id" : "user_id");
         JsonNode? message = p["message"];
@@ -199,9 +223,14 @@ internal sealed partial class QqBridge
                     }
                 }
                 if (forwarded.Count is 0 or > 100) throw new BridgeException(1400, "Forward must contain 1 to 100 nodes");
-                var chain = new MessageBuilder().MultiMsg(forwarded).Build();
-                var sent = group ? await context!.SendGroupMessage(peer, chain) : await context!.SendFriendMessage(peer, chain);
-                return new { message_id = index!.Remember(sent, selfId), forward_id = ((MultiMsgEntity)chain[0]).ResId };
+                 var chain = new MessageBuilder().MultiMsg(forwarded).Build();
+                 double prepare = Stopwatch.GetElapsedTime(preparationStarted).TotalMilliseconds;
+                 long submitted = Stopwatch.GetTimestamp();
+                 var sent = group ? await context!.SendGroupMessage(peer, chain) : await context!.SendFriendMessage(peer, chain);
+                string? forwardId = ((MultiMsgEntity)chain[0]).ResId;
+                index!.RememberForward(forwardId, peer, group);
+                return new ActionResult(new { message_id = index.Remember(sent, selfId), forward_id = forwardId },
+                    prepare, Stopwatch.GetElapsedTime(submitted).TotalMilliseconds);
             }
             finally { foreach (var resource in resources) resource.Dispose(); }
         }
@@ -210,9 +239,11 @@ internal sealed partial class QqBridge
             var resources = new List<IDisposable>();
             try
             {
-                var chain = await codec!.Encode(message, peer, group, resources);
+                 var chain = await codec!.Encode(message, peer, group, resources);
+                 double prepare = Stopwatch.GetElapsedTime(preparationStarted).TotalMilliseconds;
+                 long submitted = Stopwatch.GetTimestamp();
                 var sent = group ? await context!.SendGroupMessage(peer, chain) : await context!.SendFriendMessage(peer, chain);
-                return new { message_id = index!.Remember(sent, selfId) };
+                return new ActionResult(new { message_id = index!.Remember(sent, selfId) }, prepare, Stopwatch.GetElapsedTime(submitted).TotalMilliseconds);
             }
             finally { foreach (var resource in resources) resource.Dispose(); }
         }

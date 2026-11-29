@@ -24,9 +24,9 @@ export class ModuleDriver implements Driver {
       throw new Error(`自定义驱动 ${this.id} 不符合 Driver 契约`);
     this.inner = driver; await driver.start();
   }
-  call(request: ActionRequest, signal?: AbortSignal): Promise<ActionResponse> {
+  call(request: ActionRequest, signal?: AbortSignal, timeoutMs?: number): Promise<ActionResponse> {
     if (!this.inner) return Promise.reject(new BotError(1503, '自定义驱动未启动'));
-    return this.inner.call(request, signal);
+    return this.inner.call(request, signal, timeoutMs);
   }
   status(): DriverStatus { return this.inner?.status() ?? { connected: false, kind: 'custom', pending: 0 }; }
   async stop(): Promise<void> { await this.inner?.stop(); }

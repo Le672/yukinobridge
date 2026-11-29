@@ -16,7 +16,8 @@ import type { StoredEvent } from './store.js';
 import { Logger } from './log.js';
 
 class HttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
-type Peer = { socket: WebSocket; botId: string; role: 'Universal' | 'API' | 'Event'; alive: boolean; pending: number; connectedAt: number };
+type ApiPrincipal = { source: string; botIds?: string[]; receiveEvents: boolean };
+type Peer = { socket: WebSocket; botId: string; role: 'Universal' | 'API' | 'Event'; alive: boolean; pending: number; connectedAt: number; principal: ApiPrincipal };
 const STATIC: Record<string, { file: string; type: string }> = {
   '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
   '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
@@ -99,6 +100,13 @@ export class YukinoBridgeServer {
   private rate(req: IncomingMessage, scope: string): void {
     if (!this.limiter.allow(`${req.socket.remoteAddress ?? 'unknown'}:${scope}`)) throw new HttpError(429, '请求频率超过限制');
   }
+  private authenticateApi(req: IncomingMessage, url: URL): ApiPrincipal {
+    const token = bearer(req, url);
+    const client = this.config.apiClients.find(item => secureEqual(token, item.token));
+    this.authenticate(req, client?.token ?? this.config.apiToken, url);
+    return client ? { source: `client:${client.id}`, botIds: client.botIds, receiveEvents: client.receiveEvents }
+      : { source: 'api', receiveEvents: true };
+  }
   private async body(req: IncomingMessage): Promise<Buffer> {
     const declared = Number(req.headers['content-length']);
     if (declared > this.config.maxBodyBytes) { req.resume(); throw new HttpError(413, '请求体过大'); }
@@ -126,7 +134,7 @@ export class YukinoBridgeServer {
     this.headers(res);
     if (this.stopping) throw new HttpError(503, '正在关闭');
     const url = new URL(req.url ?? '/', 'http://localhost'); const path = url.pathname;
-    if (req.method === 'GET' && path === '/healthz') { this.json(res, 200, { status: 'ok', service: 'yukinobridge', version: '0.1.0' }); return; }
+    if (req.method === 'GET' && path === '/healthz') { this.json(res, 200, { status: 'ok', service: 'yukinobridge', version: '0.2.0' }); return; }
     if (req.method === 'GET' && STATIC[path]) {
       const entry = STATIC[path]; const data = await readFile(new URL(`../web/${entry.file}`, import.meta.url));
       res.writeHead(200, { 'Content-Type': entry.type }); res.end(data); return;
@@ -145,7 +153,8 @@ export class YukinoBridgeServer {
     }
     const target = this.protocolTarget(path);
     if (!target) throw new HttpError(404, '路由不存在');
-    this.authenticate(req, this.config.apiToken, url); this.rate(req, 'api');
+    const principal = this.authenticateApi(req, url); this.rate(req, `api:${principal.source}`);
+    if (principal.botIds && !principal.botIds.includes(target.botId)) throw new HttpError(403, '调用方未获此账号授权');
     if (!['GET', 'POST'].includes(req.method ?? '')) throw new HttpError(405, '仅支持 GET/POST');
     let input: unknown;
     if (req.method === 'GET') {
@@ -162,7 +171,7 @@ export class YukinoBridgeServer {
         input = target.action ? { action: target.action, params: value } : value;
       } else throw new HttpError(415, '仅支持 JSON 或表单');
     }
-    this.json(res, 200, await this.runtime.call(target.botId, input));
+    this.json(res, 200, await this.runtime.call(target.botId, input, principal.source));
   }
   private protocolTarget(path: string): { botId: string; action?: string } | undefined {
     const specific = /^\/onebot\/([\w-]+)(?:\/([\w.-]+))?\/?$/.exec(path);
@@ -176,7 +185,19 @@ export class YukinoBridgeServer {
     this.authenticate(req, this.config.adminToken); this.rate(req, 'admin');
     const path = url.pathname;
     if (req.method === 'GET') {
-      if (path === '/admin/summary') { this.json(res, 200, this.runtime.summary()); return; }
+       if (path === '/admin/summary') { this.json(res, 200, this.runtime.summary()); return; }
+       if (path === '/admin/readiness') {
+         const bots = await Promise.all(this.config.bots.map(async bot => {
+           const [status, login] = await Promise.all([
+             this.runtime.call(bot.id, { action: 'get_status' }, 'admin'),
+             this.runtime.call(bot.id, { action: 'get_login_info' }, 'admin'),
+           ]);
+           const online = status.status === 'ok' && (status.data as Params | null)?.online === true;
+           const identityMatches = login.status === 'ok' && String((login.data as Params | null)?.user_id) === String(bot.selfId);
+           return { id: bot.id, online, identityMatches, ready: online && identityMatches };
+         }));
+         const ready = bots.every(bot => bot.ready); this.json(res, ready ? 200 : 503, { ready, bots }); return;
+       }
       const auth = /^\/admin\/bots\/([\w-]+)\/auth$/.exec(path);
       if (auth) {
         const driver = this.runtime.drivers.get(auth[1]!);
@@ -227,7 +248,7 @@ export class YukinoBridgeServer {
         this.json(res, 200, this.runtime.plugins.list()); return;
       }
       const retry = /^\/admin\/dead-letters\/(\d+)\/retry$/.exec(path);
-      if (retry) { this.json(res, 200, { retried: this.runtime.store.retryDelivery(Number(retry[1])) }); return; }
+      if (retry) { this.json(res, 200, { retried: this.runtime.retryDelivery(Number(retry[1])) }); return; }
     }
     throw new HttpError(404, '管理路由不存在');
   }
@@ -245,17 +266,20 @@ export class YukinoBridgeServer {
       if (req.headers['x-self-id'] !== String(bot.selfId) || role && String(role).toLowerCase() !== 'universal') { reject(400); return; }
       this.wss.handleUpgrade(req, socket, head, ws => (this.runtime.drivers.get(bot.id) as WebSocketDriver).accept(ws)); return;
     }
-    try { this.authenticate(req, this.config.apiToken, url); this.rate(req, 'upgrade'); }
+    let principal: ApiPrincipal;
+    try { principal = this.authenticateApi(req, url); this.rate(req, `upgrade:${principal.source}`); }
     catch (error) { reject(error instanceof HttpError ? error.status : 400); return; }
     const match = /^\/onebot\/([\w-]+)(?:\/(ws|api|event))?$/.exec(url.pathname);
     const roleName = match?.[2] ?? (url.pathname === '/api' ? 'api' : url.pathname === '/event' ? 'event' : 'ws');
     const botId = match?.[1] ?? this.config.bots[0]!.id;
     if ((!match && !['/', '/api', '/event'].includes(url.pathname)) || !this.runtime.drivers.has(botId)) { reject(404); return; }
+    if (principal.botIds && !principal.botIds.includes(botId) || roleName === 'event' && !principal.receiveEvents) { reject(403); return; }
     if (this.peers.size >= 128) { reject(429); return; }
-    this.wss.handleUpgrade(req, socket, head, ws => this.addPeer(ws, botId, roleName === 'api' ? 'API' : roleName === 'event' ? 'Event' : 'Universal'));
+    this.wss.handleUpgrade(req, socket, head, ws => this.addPeer(ws, botId,
+      roleName === 'api' || !principal.receiveEvents ? 'API' : roleName === 'event' ? 'Event' : 'Universal', principal));
   }
-  private addPeer(socket: WebSocket, botId: string, role: Peer['role']): void {
-    const peer: Peer = { socket, botId, role, alive: true, pending: 0, connectedAt: Date.now() }; this.peers.add(peer);
+  private addPeer(socket: WebSocket, botId: string, role: Peer['role'], principal: ApiPrincipal = { source: 'websocket', receiveEvents: true }): void {
+    const peer: Peer = { socket, botId, role, alive: true, pending: 0, connectedAt: Date.now(), principal }; this.peers.add(peer);
     socket.on('error', error => this.runtime.logger.log('warn', '下游 WebSocket 错误', error));
     socket.on('pong', () => { peer.alive = true; }); socket.on('close', () => this.peers.delete(peer));
     socket.on('message', (data, binary) => this.peerMessage(peer, data, binary));
@@ -265,11 +289,14 @@ export class YukinoBridgeServer {
   private peerMessage(peer: Peer, data: RawData, binary: boolean): void {
     if (peer.role === 'Event') return;
     if (binary) { peer.socket.close(1003, 'JSON text required'); return; }
-    if (!this.limiter.allow(`ws:${peer.botId}:${peer.connectedAt}`) || peer.pending >= 32) { this.send(peer, failed(1429, 'WebSocket 动作频率或并发超过限制')); return; }
     let input: unknown;
     try { input = JSON.parse(data.toString()); } catch { this.send(peer, failed(1400, 'JSON 无效')); return; }
+    if (!this.limiter.allow(`ws:${peer.botId}:${peer.connectedAt}:${peer.principal.source}`) || peer.pending >= 32) {
+      this.send(peer, { ...failed(1429, 'WebSocket 动作频率或并发超过限制', { execution: 'rejected', phase: 'admission', retryable: true, retry_after_ms: 1000, reason: 'websocket_capacity' }),
+        ...(input && typeof input === 'object' && Object.hasOwn(input, 'echo') ? { echo: (input as Params).echo } : {}) }); return;
+    }
     peer.pending++;
-    void this.runtime.call(peer.botId, input, 'websocket').then(response => this.send(peer, response))
+    void this.runtime.call(peer.botId, input, peer.principal.source).then(response => this.send(peer, response))
       .catch(error => this.runtime.logger.log('warn', 'WebSocket 动作处理失败', error)).finally(() => { peer.pending--; });
   }
   private send(peer: Peer, value: unknown): void {
@@ -299,7 +326,7 @@ export class YukinoBridgeServer {
     if (this.stopping) return;
     const ws = new WebSocket(client.url, { headers: { Authorization: `Bearer ${client.token}`,
       'X-Self-ID': String(this.runtime.drivers.get(client.botId)!.selfId), 'X-Client-Role': client.role,
-      'User-Agent': 'OneBot/11 YukinoBridge/0.1.0' }, maxPayload: this.config.maxBodyBytes,
+      'User-Agent': 'OneBot/11 YukinoBridge/0.2.0' }, maxPayload: this.config.maxBodyBytes,
       handshakeTimeout: this.config.actionTimeoutMs, perMessageDeflate: false });
     this.reverseSockets.set(client.id, ws);
     ws.on('open', () => { attempt = 0; this.addPeer(ws, client.botId, client.role); });

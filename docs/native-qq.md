@@ -2,7 +2,7 @@
 
 工作区提供 `type: "qq"` 驱动：Node.js 为每个账号启动一个本地 .NET 子进程，通过有界 JSONL 标准输入/输出通信；QQ 登录和协议操作由固定版本的 `Lagrange.Core/2.1.3` 执行。不需要另行运行 OneBot 协议端，也没有新增桥接 TCP 监听端口。这是基于第三方 SDK 的接入实现，不是独立编写的 QQ 协议栈。
 
-**目前只完成本机离线集成、自检和故障恢复验证，尚无真实 QQ 账号登录或收发验收。** SDK/API 映射存在不代表当前 QQ 服务端接受所有操作；兼容性、权限与风控结果需要真实环境逐项验证。当前发行打包脚本不包含原生组件，请从源码构建。
+**目前只完成离线集成、自检和故障恢复验证，尚无真实 QQ 账号登录或收发验收。** SDK/API 映射存在不代表当前 QQ 服务端接受所有操作；兼容性、权限与风控结果需要真实环境逐项验证。0.2.0 发行运行包包含 `native/qq` 原生程序集，驱动自动优先发现该目录；使用时需 .NET 10 运行时。Dockerfile 包含 Node + .NET 原生构建，隔离部署见 [替换实施](snowluma-migration.md)。
 
 ## 从源码启动
 
@@ -40,12 +40,14 @@ npm.cmd start -- --config yukinobridge.json
 
 | 字段 | 默认值 | 用途 |
 | --- | --- | --- |
-| `assemblyPath` | `native/YukinoBridge.QQ/bin/Release/net10.0/YukinoBridge.QQ.dll` | 可指定已构建程序集的位置及其配套依赖 |
+| `assemblyPath` | 优先 `native/qq/YukinoBridge.QQ.dll`，否则源码构建目录 | 可指定已构建程序集的位置及其配套依赖 |
 | `dataDirectory` | `./data/accounts` | 账号数据的父目录；实际目录追加 `id` |
 | `sessionKeyEnv` | `YUKINOBRIDGE_SESSION_KEY` | 保存随机 32 字节 Base64 密钥的环境变量名 |
 | `autoLogin` | `false` | 是否在启动或驱动恢复后主动尝试登录 |
 | `mediaRoots` | `["./data/media"]` | 允许读取本地媒体的目录；可设为空数组 |
 | `maxMediaBytes` | `67108864` | 单份媒体最大字节数，允许 1 KiB 至 512 MiB |
+| `maxActionMediaBytes` | `268435456` | 一条消息或转发内媒体合计上限，最多 1 GiB |
+| `mediaUrlOrigins` | 未设置 | 精确 HTTP(S) origin 清单，每次重定向检查；空数组禁止远程下载 |
 | `reconnectMs` | `5000` | 桥接恢复退避的初始间隔，允许 1 至 60 秒；连续失败逐次翻倍，最多 60 秒 |
 | `protection` | 见下表 | 原生账号的写操作和登录保护；可只填写需要调整的子字段 |
 
@@ -65,10 +67,11 @@ npm.cmd start -- --config yukinobridge.json
 | `duplicateWindowMs` | `60000` | 重复写操作拦截窗口；消息会合并标准发送动作别名并规范化 CQ 格式 |
 | `failureCooldownMs` | `30000` | 写操作失败或结果未知后的账号冷却时间 |
 | `loginCooldownMs` | `60000` | 登录尝试的最小间隔，包含手动登录和桥接恢复时的自动登录 |
+| `uncertainWindowMs` | `600000` | 结果未知或进程中断后的摘要保留期 |
 
-超出保护限制返回 `1429` 和原因，不新增等待队列，也不会稍后自动提交。明确的参数/不支持错误会释放重复操作预留；超时、取消、协议失败等结果不确定的情况会保留重复保护并进入冷却。窗口中仅保留摘要、会话标识与时间，不额外保存消息正文；保护记录有容量上限，满额时拒绝新写操作。
+超出保护限制返回 `1429`、结构化 `execution/retryable/retry_after_ms/reason`，桥接不新增补交队列。明确的参数/不支持错误会释放重复操作预留；超时、取消、协议失败等结果不确定的情况会保留重复保护并进入冷却。Core 仅在确认尚未执行时有限延期。窗口中仅保留摘要、会话标识与时间，不额外保存消息正文；保护记录有容量上限，满额时拒绝新写操作。
 
-保护状态可在 `/admin/summary` 的账号 `protection` 字段查看：`blocked`、`inFlight`、`cooldownRemainingMs`、`loginCooldownRemainingMs`、`autoLoginPaused`。控制台账号卡片显示拦截次数及冷却/暂停状态。保护状态在桥接子进程重启时保留，但不跨整个 Node.js 服务重启持久化。
+保护状态可在 `/admin/summary` 的账号 `protection` 字段查看：`blocked`、`inFlight`、`cooldownRemainingMs`、`loginCooldownRemainingMs`、`autoLoginPaused`，以及接受/成功/拒绝/未知/重复拦截计数。保护摘要、间隔、登录冷却和自动登录暂停保存在桥接 SQLite，跨子进程及整个 Node 重启保留；计数为当前 Node 实例的统计。未完成写操作在恢复时按未知结果处理。
 
 SDK 的 `AutoReLogin` 已关闭，普通传输断连仍保留 `AutoReconnect`。验证码、短信、设备验证、失败、错号、过期、主动退出或会话被下线后暂停自动登录；需要处理验证或明确重新发起登录。冷却中跳过的自动登录不会排队补试。账号已在线时重复点击登录只返回状态；正在登录或验证时拒绝新开登录流程。
 
@@ -79,6 +82,8 @@ SDK 的 `AutoReLogin` 已关闭，普通传输断连仍保留 `AutoReconnect`。
 调用 `yukinobridge.get_capabilities` 获取当前程序集返回的 `implementedActions` 和 `outgoingSegments`。原生账号返回 `passthrough: false`、`backend: "Lagrange.Core/2.1.3"` 和 `realAccountVerified: false`；标准动作目录不是已实现清单。
 
 现有映射包括登录信息、消息发送/获取/撤回/历史、合并转发、好友与群信息、部分群管理、戳一戳/回应/精华、群文件与私聊文件、申请处理和部分凭据操作。当前出站消息段为 `text`、`at`、`reply`、`image`、`record`、`video`、`json`、`forward`、`node`；其他消息段会失败，不静默丢弃。
+
+新增 `get_image(file)` 仅查询本账号登记的图片及原消息刷新后的 URL。私聊转发资源保存上下文用于 `get_forward_msg` 读回。详见 [调用契约及事件缺口](qq-contract.md)。凭据读取动作在主 API 的 `*` 授权中默认排除，需逐项授权或从管理入口调用。
 
 不支持的动作返回 `1404`；已实现但要求登录的动作在离线时返回 `1503`。部分动作也有明确限制，例如解散群、限时群头衔、好友申请附带备注尚未实现。不要把 SDK 映射理解为所有参数组合均已支持。
 

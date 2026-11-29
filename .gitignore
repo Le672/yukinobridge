@@ -3,6 +3,8 @@ dist/
 data/
 coverage/
 yukinobridge.json
+yukinobridge.native.json
+candidate-media/
 # Keep legacy local configuration private after renaming.
 starbridge.json
 .env

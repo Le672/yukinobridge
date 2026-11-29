@@ -22,6 +22,7 @@ internal sealed partial class QqBridge(Action<object> emit) : IDisposable
     private readonly object stateLock = new();
     private readonly SemaphoreSlim loginGate = new(1);
     private readonly SemaphoreSlim approvalGate = new(1);
+    private readonly SemaphoreSlim writeGate = new(1);
     private CancellationTokenSource? loginCancellation;
     private Task? loginTask;
     private JsonObject auth = new() { ["state"] = "stopped" };
@@ -39,7 +40,7 @@ internal sealed partial class QqBridge(Action<object> emit) : IDisposable
             "auth.captcha" => Task.FromResult(Challenge("captcha", data)),
             "auth.sms" => Task.FromResult(Challenge("sms", data)),
             "auth.logout" => Logout(),
-            "action" => Call(data.Text("action"), data["params"] as JsonObject ?? new JsonObject()),
+            "action" => HandleAction(data.Text("action"), data["params"] as JsonObject ?? new JsonObject()),
             _ => throw new BridgeException(1404, "Unknown QQ IPC method"),
         };
     }
@@ -52,14 +53,25 @@ internal sealed partial class QqBridge(Action<object> emit) : IDisposable
         vault = new SessionVault(directory, options.Text("sessionKeyEnv"), selfId);
         index = new MessageIndex(directory);
         var roots = (options["mediaRoots"] as JsonArray ?? []).Select(root => Path.GetFullPath(root!.GetValue<string>())).ToArray();
-        media = new MediaSource(roots, checked((int)options.Number("maxMediaBytes", 64 * 1024 * 1024, 1024, 512 * 1024 * 1024)));
+        string[]? origins = options["mediaUrlOrigins"] is JsonArray urls ? urls.Select(url => url!.GetValue<string>()).ToArray() : null;
+        media = new MediaSource(roots, checked((int)options.Number("maxMediaBytes", 64 * 1024 * 1024, 1024, 512 * 1024 * 1024)), origins,
+            options.Number("maxActionMediaBytes", 256 * 1024 * 1024, 1024, 1024 * 1024 * 1024));
         context = BotFactory.Create(new BotConfig { Protocol = Protocols.Linux, AutoReconnect = true, AutoReLogin = false, LogLevel = LogLevel.Warning }, vault.Load());
-        codec = new MessageCodec(index, media, selfId, Resolve);
+        codec = new MessageCodec(index, media, selfId, id => Resolve(id));
         wire = new QqWire(context);
         RegisterEvents();
         SetAuth("offline");
         if (options.Flag("autoLogin")) await Login(new JsonObject());
         return new { protocol = "YukinoBridge.QQ/1", sdk = "Lagrange.Core/2.1.3", actions = Actions, messageSegments = OutgoingSegments, auth = AuthStatus() };
+    }
+
+    private async Task<object?> HandleAction(string action, JsonObject parameters)
+    {
+        bool write = System.Text.RegularExpressions.Regex.IsMatch(action, "^(?:send_|upload_|set_|delete_|create_|move_|rename_)") || action.EndsWith("_poke", StringComparison.Ordinal);
+        if (!write) return await Call(action, parameters);
+        if (!await writeGate.WaitAsync(0)) throw new BridgeException(1429, "A native write is still executing", true, "admission", "in_flight", 250);
+        try { return await Call(action, parameters); }
+        finally { writeGate.Release(); }
     }
 
     private JsonObject AuthStatus() { lock (stateLock) return (JsonObject)auth.DeepClone(); }
@@ -182,10 +194,10 @@ internal sealed partial class QqBridge(Action<object> emit) : IDisposable
         emit(new { type = "event", @event = evt });
     }
 
-    private async Task<BotMessage> Resolve(int id)
+    private async Task<BotMessage> Resolve(int id, bool refresh = false)
     {
         var reference = index!.Find(id);
-        if (index.Cached(id) is { } cached) return cached;
+        if (!refresh && index.Cached(id) is { } cached) return cached;
         var messages = reference.Group
             ? await context!.GetGroupMessage(reference.Peer, reference.Sequence, reference.Sequence)
             : await context!.GetC2CMessage(reference.Peer, reference.Sequence, reference.Sequence);

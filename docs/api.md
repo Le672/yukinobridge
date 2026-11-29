@@ -26,6 +26,7 @@
 | --- | --- | --- |
 | GET | `/healthz` | 无鉴权的进程存活探针，不是 QQ 就绪探针 |
 | GET | `/admin/summary` | 状态和统计，不含配置令牌；原生账号的 `protection` 含拦截计数、写操作状态及冷却/自动登录暂停状态 |
+| GET | `/admin/readiness` | 实查每个账号 QQ 在线与身份；全部满足 200，否则 503；仍不证明 Core/侧车业务可用 |
 | GET | `/admin/bots/<id>/auth` | 仅原生 QQ：登录状态，以及当前二维码或验证链接 |
 | POST | `/admin/bots/<id>/auth/login` | 仅原生 QQ：`{}` 发起扫码/已有会话登录，或 `{ password }` 提交 SDK 密码登录；受登录冷却和单一验证流程限制 |
 | POST | `/admin/bots/<id>/auth/logout` | 仅原生 QQ：`{}` 退出登录，不删除本地会话 |
@@ -67,6 +68,9 @@ HTTP 模式的 `connected` 表示最近一次动作 HTTP 交互成功，不自�
 | `allowRemote` | `false`，监听非回环 IP 必须显式开启 |
 | `database` | `./data/yukinobridge.sqlite` |
 | `actionTimeoutMs` | `15000` |
+| `mediaActionTimeoutMs` / `forwardActionTimeoutMs` | `80000` / `110000` |
+| `actionQueueTimeoutMs` | `5000`，到期删除待执行动作，不再提交 |
+| `apiAllowActions` / `apiClients` | `["*"]` / `[]`；凭据读取需逐项授权；调用方令牌按账号和动作授权 |
 | `maxBodyBytes` | `2097152`，同时限制 WS 单帧与 HTTP 上游响应 |
 | `maxConcurrentActions` | 每账号 `16` |
 | `maxQueuedActions` | 每账号 `256` |
@@ -77,3 +81,7 @@ HTTP 模式的 `connected` 表示最近一次动作 HTTP 交互成功，不自�
 | `webhooks` / `reverseClients` / `plugins` | `[]` |
 
 其他固定边界：下游 WS 最多 128 条连接；每连接最多 32 个在途动作；管理 SSE 最多 16 条；事件插件等待队列每账号 512；慢 WS 消费方缓冲超过 `4 × maxBodyBytes` 时断开；插件默认执行预算 10 秒。不是负载测试结果。
+
+动作信封可附 `timeout_ms`（1–300000），表示包含桥接排队的等待预算；执行取配置上限与剩余预算的较小值。失败扩展字段 `execution` 区分 `rejected` 与 `unknown`，仅明确拒绝且 `retryable: true` 的 1429 可以按 `retry_after_ms` 有限延期。成功可附 `timings.mediaPreparationMs/sdkMs`，未采集阶段为 null。
+
+`apiClients` 项为 `{ id, token, botIds, allowActions, receiveEvents? }`。令牌必须互异；`receiveEvents` 默认 false，控制 WS 事件流，HTTP 历史读取另受动作授权。快速操作的子动作仍受原调用方授权。部署与超时配合见 [替换实施](snowluma-migration.md)。

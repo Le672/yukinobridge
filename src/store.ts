@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { ActionResponse, OneBotEvent, Params } from './protocol.js';
 
@@ -10,7 +10,7 @@ export interface Delivery {
 
 export class Store {
   private readonly db: DatabaseSync;
-  constructor(path: string) {
+  constructor(private readonly path: string) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     const version = Number(this.db.prepare('PRAGMA user_version').get()!.user_version);
@@ -34,7 +34,12 @@ export class Store {
         state TEXT NOT NULL DEFAULT 'pending', next_at INTEGER NOT NULL, last_error TEXT,
         UNIQUE(target_id,event_id));
       CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries(state,next_at);
-      PRAGMA user_version=1;`);
+       PRAGMA user_version=1;`);
+    const columns = new Set(this.db.prepare('PRAGMA table_info(audits)').all().map(row => row.name));
+    for (const [name, definition] of Object.entries({ queue_ms: 'INTEGER NOT NULL DEFAULT 0', execution_ms: 'INTEGER NOT NULL DEFAULT 0',
+      outcome: "TEXT NOT NULL DEFAULT ''", media: 'INTEGER NOT NULL DEFAULT 0', is_write: 'INTEGER NOT NULL DEFAULT 0',
+      message_id: 'TEXT', file_id: 'TEXT', forward_id: 'TEXT', media_preparation_ms: 'INTEGER', sdk_ms: 'INTEGER' }))
+      if (!columns.has(name)) this.db.exec(`ALTER TABLE audits ADD COLUMN ${name} ${definition}`);
   }
   append(botId: string, event: OneBotEvent, targets: string[]): StoredEvent {
     const now = Date.now(); const body = JSON.stringify(event);
@@ -61,9 +66,33 @@ export class Store {
       .get(botId, String(id), 'message');
     return row ? JSON.parse(String(row.event)) as OneBotEvent : undefined;
   }
-  audit(botId: string, action: string, response: ActionResponse, duration: number, source: string): void {
-    this.db.prepare('INSERT INTO audits(time,bot_id,action,status,retcode,duration_ms,source) VALUES(?,?,?,?,?,?,?)')
-      .run(Date.now(), botId, action, response.status, response.retcode, Math.round(duration), source);
+  audit(botId: string, action: string, response: ActionResponse, duration: number, source: string,
+    timing: { queueMs: number; executionMs: number; media: boolean; write: boolean } = { queueMs: 0, executionMs: duration, media: false, write: false }): void {
+    const data = response.data && typeof response.data === 'object' ? response.data as Params : {};
+    const id = (name: string) => typeof data[name] === 'string' || typeof data[name] === 'number' ? String(data[name]).slice(0, 512) : null;
+    const timings = response.timings as Params | null;
+    const phaseMs = (name: string) => timings && typeof timings[name] === 'number' && Number.isFinite(timings[name]) && timings[name] >= 0 ? Math.round(timings[name]) : null;
+    this.db.prepare(`INSERT INTO audits(time,bot_id,action,status,retcode,duration_ms,source,queue_ms,execution_ms,outcome,media,is_write,message_id,file_id,forward_id,media_preparation_ms,sdk_ms)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(Date.now(), botId, action, response.status, response.retcode, Math.round(duration), source, Math.round(timing.queueMs),
+        Math.round(timing.executionMs), String(response.execution ?? (response.status === 'ok' ? 'succeeded' : response.status === 'async' ? 'unknown' : 'rejected')), Number(timing.media), Number(timing.write), id('message_id'), id('file_id'), id('forward_id'), phaseMs('mediaPreparationMs'), phaseMs('sdkMs'));
+  }
+  actionMetrics(): Params[] {
+    const rows = this.db.prepare('SELECT bot_id,action,duration_ms,queue_ms,execution_ms,media_preparation_ms,sdk_ms,outcome,retcode FROM audits ORDER BY id DESC LIMIT 2000').all();
+    const groups = new Map<string, typeof rows>();
+    for (const row of rows) { const key = `${row.bot_id}:${row.action}`; const group = groups.get(key) ?? []; group.push(row); groups.set(key, group); }
+    return [...groups.values()].map(group => {
+      const percentile = (key: string, p: number) => { const values = group.filter(row => row[key] != null).map(row => Number(row[key])).sort((a, b) => a - b); return values[Math.ceil(values.length * p) - 1] ?? null; };
+      return { botId: group[0]!.bot_id, action: group[0]!.action, count: group.length, p50Ms: percentile('duration_ms', .5), p95Ms: percentile('duration_ms', .95),
+        queueP95Ms: percentile('queue_ms', .95), executionP95Ms: percentile('execution_ms', .95), succeeded: group.filter(row => row.outcome === 'succeeded').length,
+        mediaPreparationP95Ms: percentile('media_preparation_ms', .95), sdkP95Ms: percentile('sdk_ms', .95),
+        rejected: group.filter(row => row.outcome === 'rejected').length, unknown: group.filter(row => row.outcome === 'unknown').length,
+        limited: group.filter(row => row.retcode === 1429).length };
+    });
+  }
+  bytes(): number {
+    if (this.path === ':memory:') return 0;
+    return [this.path, `${this.path}-wal`, `${this.path}-shm`].reduce((total, path) => { try { return total + statSync(path).size; } catch { return total; } }, 0);
   }
   audits(limit = 100): Params[] { return this.db.prepare('SELECT * FROM audits ORDER BY id DESC LIMIT ?').all(Math.min(limit, 500)) as Params[]; }
   stats(): Params {

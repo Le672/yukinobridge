@@ -26,9 +26,16 @@ internal sealed class MessageIndex : IDisposable
               peer INTEGER NOT NULL, is_group INTEGER NOT NULL, sequence TEXT NOT NULL,
               sender INTEGER NOT NULL DEFAULT 0, time INTEGER NOT NULL DEFAULT 0, sender_key INTEGER NOT NULL,
               UNIQUE(peer, is_group, sequence, sender_key));
-            CREATE TABLE IF NOT EXISTS friend_requests (
+             CREATE TABLE IF NOT EXISTS friend_requests (
               flag TEXT PRIMARY KEY, user_id INTEGER NOT NULL, uid TEXT NOT NULL, handled INTEGER NOT NULL DEFAULT 0,
-              UNIQUE(user_id,uid));
+               UNIQUE(user_id,uid));
+             CREATE TABLE IF NOT EXISTS images (
+               file TEXT PRIMARY KEY, message_id INTEGER NOT NULL, url TEXT NOT NULL,
+               observed_at INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS forwards (
+               id TEXT PRIMARY KEY, peer INTEGER NOT NULL, is_group INTEGER NOT NULL, observed_at INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS images_observed ON images(observed_at);
+             CREATE INDEX IF NOT EXISTS forwards_observed ON forwards(observed_at);
             """;
         command.ExecuteNonQuery();
     }
@@ -81,7 +88,58 @@ internal sealed class MessageIndex : IDisposable
         }
     }
 
-    public BotMessage? Cached(int id) { lock (gate) return cache.GetValueOrDefault(id); }
+     public BotMessage? Cached(int id) { lock (gate) return cache.GetValueOrDefault(id); }
+     public void RememberImage(string file, int messageId, string? url)
+     {
+         if (string.IsNullOrEmpty(file) || file.Length > 1024) return;
+         lock (gate)
+         {
+             using var command = database.CreateCommand();
+             command.CommandText = "INSERT INTO images(file,message_id,url,observed_at) VALUES($file,$id,$url,$now) ON CONFLICT(file) DO UPDATE SET message_id=excluded.message_id,url=excluded.url,observed_at=excluded.observed_at";
+             command.Parameters.AddWithValue("$file", file); command.Parameters.AddWithValue("$id", messageId);
+             command.Parameters.AddWithValue("$url", url ?? ""); command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds()); command.ExecuteNonQuery();
+             using var prune = database.CreateCommand();
+             prune.CommandText = "DELETE FROM images WHERE observed_at < $before OR file IN (SELECT file FROM images ORDER BY observed_at DESC LIMIT -1 OFFSET 10000)";
+             prune.Parameters.AddWithValue("$before", DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 7 * 86400); prune.ExecuteNonQuery();
+         }
+     }
+     public (int MessageId, string Url) FindImage(string file)
+     {
+         lock (gate)
+         {
+             using var command = database.CreateCommand();
+             command.CommandText = "SELECT message_id,url FROM images WHERE file=$file AND observed_at >= $before";
+             command.Parameters.AddWithValue("$file", file); command.Parameters.AddWithValue("$before", DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 7 * 86400);
+             using var reader = command.ExecuteReader();
+             if (!reader.Read()) throw new BridgeException(1404, "Unknown or expired image identifier for this account");
+             return (reader.GetInt32(0), reader.GetString(1));
+         }
+     }
+     public void RememberForward(string? id, long peer, bool group)
+     {
+         if (string.IsNullOrEmpty(id) || id.Length > 1024) return;
+         lock (gate)
+         {
+             using var command = database.CreateCommand();
+             command.CommandText = "INSERT INTO forwards(id,peer,is_group,observed_at) VALUES($id,$peer,$group,$now) ON CONFLICT(id) DO UPDATE SET peer=excluded.peer,is_group=excluded.is_group,observed_at=excluded.observed_at";
+             command.Parameters.AddWithValue("$id", id); command.Parameters.AddWithValue("$peer", peer);
+             command.Parameters.AddWithValue("$group", group ? 1 : 0); command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds()); command.ExecuteNonQuery();
+             using var prune = database.CreateCommand();
+             prune.CommandText = "DELETE FROM forwards WHERE observed_at < $before OR id IN (SELECT id FROM forwards ORDER BY observed_at DESC LIMIT -1 OFFSET 10000)";
+             prune.Parameters.AddWithValue("$before", DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 7 * 86400); prune.ExecuteNonQuery();
+         }
+     }
+     public (long Peer, bool Group)? FindForward(string id)
+     {
+         lock (gate)
+         {
+             using var command = database.CreateCommand();
+             command.CommandText = "SELECT peer,is_group FROM forwards WHERE id=$id AND observed_at >= $before";
+             command.Parameters.AddWithValue("$id", id); command.Parameters.AddWithValue("$before", DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 7 * 86400);
+             using var reader = command.ExecuteReader();
+             return reader.Read() ? (reader.GetInt64(0), reader.GetInt32(1) == 1) : null;
+         }
+     }
     public string RememberFriendRequest(long user, string uid)
     {
         lock (gate)

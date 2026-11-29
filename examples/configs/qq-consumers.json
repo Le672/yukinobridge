@@ -1,0 +1,54 @@
+{
+  "host": "0.0.0.0",
+  "allowRemote": true,
+  "apiToken": "env:YUKINOBRIDGE_API_TOKEN",
+  "adminToken": "env:YUKINOBRIDGE_ADMIN_TOKEN",
+  "apiAllowActions": ["get_status", "get_login_info", "yukinobridge.get_capabilities"],
+  "database": "/app/data/yukinobridge.sqlite",
+  "mediaActionTimeoutMs": 80000,
+  "forwardActionTimeoutMs": 110000,
+  "actionQueueTimeoutMs": 5000,
+  "apiClients": [
+    {
+      "id": "core",
+      "token": "env:YUKINOBRIDGE_CORE_TOKEN",
+      "botIds": ["main"],
+      "receiveEvents": true,
+      "allowActions": [
+        "get_status", "get_login_info", "yukinobridge.get_capabilities",
+        "send_private_msg", "send_group_msg", "get_msg", "delete_msg", "get_image",
+        "send_private_forward_msg", "send_group_forward_msg", "get_forward_msg",
+        "upload_private_file", "upload_group_file", "send_poke",
+        "get_group_list", "get_group_info", "get_group_member_list", "get_group_member_info",
+        "send_like", "set_msg_emoji_like", "set_essence_msg", "delete_essence_msg", "set_group_special_title",
+        "set_group_ban", "set_group_whole_ban", "set_group_kick", "set_group_card", "set_group_name", "set_group_admin"
+      ]
+    },
+    {
+      "id": "video",
+      "token": "env:YUKINOBRIDGE_VIDEO_TOKEN",
+      "botIds": ["main"],
+      "receiveEvents": true,
+      "allowActions": ["get_status", "get_login_info", "send_private_msg", "send_group_msg", "send_private_forward_msg", "send_group_forward_msg", "get_forward_msg", "get_msg"]
+    },
+    {
+      "id": "manga",
+      "token": "env:YUKINOBRIDGE_MANGA_TOKEN",
+      "botIds": ["main"],
+      "receiveEvents": true,
+      "allowActions": ["get_status", "get_login_info", "send_private_msg", "send_group_msg", "upload_private_file", "upload_group_file"]
+    }
+  ],
+  "bots": [{
+    "id": "main",
+    "selfId": 123456789,
+    "type": "qq",
+    "assemblyPath": "/app/native/qq/YukinoBridge.QQ.dll",
+    "dataDirectory": "/app/data/accounts",
+    "autoLogin": false,
+    "mediaRoots": ["/media/core", "/media/video", "/media/manga"],
+    "mediaUrlOrigins": [],
+    "maxMediaBytes": 67108864,
+    "maxActionMediaBytes": 268435456
+  }]
+}

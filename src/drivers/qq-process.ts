@@ -35,20 +35,22 @@ export class QqProcess {
       this.fail(new BotError(1503, `QQ 原生进程已退出（${code ?? 'signal'}）`)); this.resolveClosed?.();
     });
   }
-  request(method: string, params: Params = {}, signal?: AbortSignal): Promise<ActionResponse> {
-    if (this.closing || this.exited || !this.child?.stdin.writable) return Promise.reject(new BotError(1503, 'QQ 原生进程不可用'));
-    if (signal?.aborted) return Promise.reject(new BotError(1503, 'QQ 动作已取消'));
-    if (this.pending.size >= 64) return Promise.reject(new BotError(1429, 'QQ 原生请求数量超过限制'));
-    const id = randomUUID(), line = JSON.stringify({ id, method, params }) + '\n';
-    if (Buffer.byteLength(line) > this.options.maxFrameBytes) return Promise.reject(new BotError(1413, 'QQ 原生请求过大'));
+  request(method: string, params: Params = {}, signal?: AbortSignal, timeoutMs = this.options.timeoutMs): Promise<ActionResponse> {
+    const rejected = { execution: 'rejected', phase: 'admission', retryable: false };
+    if (this.closing || this.exited || !this.child?.stdin.writable) return Promise.reject(new BotError(1503, 'QQ 原生进程不可用', rejected));
+    if (signal?.aborted) return Promise.reject(new BotError(1503, 'QQ 动作已取消', rejected));
+    if (this.pending.size >= 64) return Promise.reject(new BotError(1429, 'QQ 原生请求数量超过限制', { ...rejected, retryable: true, retry_after_ms: 250, reason: 'ipc_capacity' }));
+    const nativeTimeoutMs = Math.max(1, timeoutMs - Math.min(1000, Math.ceil(timeoutMs * .1)));
+    const id = randomUUID(), line = JSON.stringify({ id, method, params, timeoutMs: nativeTimeoutMs, deadlineUnixMs: Date.now() + nativeTimeoutMs }) + '\n';
+    if (Buffer.byteLength(line) > this.options.maxFrameBytes) return Promise.reject(new BotError(1413, 'QQ 原生请求过大；请使用共享媒体文件引用', rejected));
     return new Promise((resolve, reject) => {
       const finish = (error: Error) => { const item = this.pending.get(id); if (!item) return; this.pending.delete(id); item.dispose(); reject(error); };
-      const timer = setTimeout(() => finish(new BotError(1504, 'QQ 原生动作超时；执行结果未知，请勿自动重试写操作')), this.options.timeoutMs);
+      const timer = setTimeout(() => finish(new BotError(1504, 'QQ 原生动作超时；执行结果未知，请勿自动重试写操作', { execution: 'unknown', phase: 'submit', retryable: false })), timeoutMs);
       timer.unref();
-      const abort = () => finish(new BotError(1503, 'QQ 动作已取消；已提交操作可能仍在执行'));
+      const abort = () => finish(new BotError(1503, 'QQ 动作已取消；已提交操作可能仍在执行', { execution: 'unknown', phase: 'submit', retryable: false }));
       signal?.addEventListener('abort', abort, { once: true });
       this.pending.set(id, { resolve, reject, dispose: () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); } });
-      this.child!.stdin.write(line, error => { if (error) finish(new BotError(1503, 'QQ 原生请求写入失败')); });
+      this.child!.stdin.write(line, error => { if (error) finish(new BotError(1503, 'QQ 原生请求写入失败', { execution: 'unknown', phase: 'submit', retryable: false })); });
     });
   }
   get size(): number { return this.pending.size; }

@@ -1,0 +1,65 @@
+{
+  "bridgeVersion": "0.2.0",
+  "coreRepository": "https://github.com/Le672/yukino-core",
+  "coreHead": "cdf39cb98595aa20fa4d1f2777e21b1851d30b31",
+  "coreWorkspaceHadUncommittedChanges": true,
+  "onlyAdapterChangesIncluded": true,
+  "encoding": "UTF-8; LF-normalized digests",
+  "files": [
+    {
+      "path": "yukino_core/transport.py",
+      "normalizedPreimageSha256": "d588918cd41903c117e9a34ca297bc2a03b22ec4bdfff319d479809a181bda7f",
+      "normalizedResultSha256": "add24a4ede23e432dbce06db05a719e1ef96f6cb7c512df42d2db6fa87b9d40f"
+    },
+    {
+      "path": "yukino_core/store.py",
+      "normalizedPreimageSha256": "5ee7f20c594236ee51d6f6b7bffa604b8a9e8b6d7cf08795852f4f7925c9baca",
+      "normalizedResultSha256": "11bc9f8fa815ef159a2f03eb8c3a711afda0ff9c61475fa17296b9f8f2dacbc0"
+    },
+    {
+      "path": "tests/test_transport.py",
+      "normalizedPreimageSha256": "0db40f0ab6ff945f6d4f56915e9f224d226c1af855ab71c954c8cb5f6d67446f",
+      "normalizedResultSha256": "d2597fc8aff5904ab0e79b7066c0dd8254a262a45d3cae66b93d9a7d6dd1a0ec"
+    },
+    {
+      "path": "tests/test_native_extensions.py",
+      "normalizedPreimageSha256": "9c45deefd4ed5d2b43ffd9c57fd62c0c2969a2af4b6dd8aa8a57d88c5696b038",
+      "normalizedResultSha256": "7cf0ea30c756b631b28be4012dc06b8793dbe9f9ed0d1c05d69ceaaaafb282e8"
+    },
+    {
+      "path": "tests/test_app_plugins.py",
+      "normalizedPreimageSha256": "56f8fd359a8d99b3ccc8a4c0aaa73f20f463d1a3806a1f4917c1030135b79648",
+      "normalizedResultSha256": "bc7ae9246dec638397e2116385dc47faebb7ca9790e273541f2ede1c97eb16f9"
+    },
+    {
+      "path": "yukino_core/core.py",
+      "normalizedPreimageSha256": "f1cfc33b2d6eaf055c666e131e21094a178f3c45a9273b82f012ad5b34f3d11c",
+      "normalizedResultSha256": "9e05f1d5884b9667c008b02d6600a125cec0dc03128a4b58af1d2ca40130f99e"
+    },
+    {
+      "path": "tests/test_core.py",
+      "normalizedPreimageSha256": "766f2fb2110cee510e12b841eb2e9d8fcb366df5754acd2adb02fcb11fad3787",
+      "normalizedResultSha256": "973b3c9e395395bd2453e563a2be8210f7257744ff8c796f3bcd60d19592e3ad"
+    },
+    {
+      "path": "yukino_core/shared_media.py",
+      "normalizedPreimageSha256": null,
+      "normalizedResultSha256": "7be139a3390a0c1ed74cab2e9eca896f3fd3409126428346429a0893fd9fe85d"
+    },
+    {
+      "path": "tests/test_bridge_migration.py",
+      "normalizedPreimageSha256": null,
+      "normalizedResultSha256": "913e099fe2856c4d63a1ce4649504730eb188109384d8bd135a57d82cb70cd05"
+    },
+    {
+      "path": "docs/YUKINOBRIDGE.md",
+      "normalizedPreimageSha256": null,
+      "normalizedResultSha256": "1b11c4bcf92d880033bf648010c7e326c06b9507ba8718a46b414e9d32bac4aa"
+    }
+  ],
+  "apply": [
+    "git apply --check adapter.patch",
+    "git apply adapter.patch"
+  ],
+  "warning": "core.py and test_core.py contexts target the reviewed Core workspace, not every checkout of coreHead; always run git apply --check first. Unrelated Core edits in shared test files are excluded."
+}

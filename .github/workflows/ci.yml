@@ -23,3 +23,9 @@ jobs:
       - run: npm run native:build
       - run: npm run native:test
       - run: npm run verify
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --platform linux/amd64 -t yukinobridge:candidate .
+      - run: docker run --rm --read-only --tmpfs /tmp:size=128m --entrypoint node yukinobridge:candidate scripts/container-smoke.mjs

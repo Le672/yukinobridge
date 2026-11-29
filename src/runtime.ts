@@ -16,6 +16,8 @@ import { Logger } from './log.js';
 import { PluginManager } from './plugins.js';
 import { builtin } from './builtin.js';
 import { WebhookWorker } from './webhooks.js';
+import { actionTimeout, isWriteAction } from './actions.js';
+import type { ProtectionState } from './drivers/qq-protection.js';
 
 export class Runtime {
   readonly store: Store; readonly plugins: PluginManager; readonly logger: Logger;
@@ -42,7 +44,10 @@ export class Runtime {
       }, onState: () => this.logger.log('info', `驱动状态变化: ${bot.id}`, this.drivers.get(bot.id)?.status()),
       onError: (error: unknown) => this.logger.log('warn', `驱动异常: ${bot.id}`, error) };
       const driver: Driver = bot.type === 'mock' ? new MockDriver(bot.id, bot.selfId, bot.nickname, hooks)
-        : bot.type === 'qq' ? new QqDriver(bot, hooks, config.actionTimeoutMs, config.maxBodyBytes)
+        : bot.type === 'qq' ? new QqDriver(bot, hooks, config.actionTimeoutMs, config.maxBodyBytes, {
+          load: () => this.store.kvGet<ProtectionState | undefined>('native-protection', `${bot.id}:${bot.selfId}`, undefined),
+          save: state => this.store.kvSet('native-protection', `${bot.id}:${bot.selfId}`, state),
+        })
         : bot.type === 'http' ? new HttpDriver(bot, hooks, config.actionTimeoutMs, config.maxBodyBytes)
         : bot.type === 'custom' ? new ModuleDriver(bot, hooks)
         : new WebSocketDriver(bot, hooks, config.actionTimeoutMs, config.maxBodyBytes);
@@ -91,9 +96,11 @@ export class Runtime {
       return response;
     }
     const request = parsed.data as ActionRequest; const started = performance.now(); let response: ActionResponse;
+    let queueMs = 0, executionMs = 0, submitted = false;
     try {
       if (!this.active) throw new BotError(1503, '运行时未启动或正在关闭');
-      const driver = this.drivers.get(botId); if (!driver) throw new BotError(1404, '账号不存在');
+       const driver = this.drivers.get(botId); if (!driver) throw new BotError(1404, '账号不存在');
+       this.authorize(botId, request.action, source);
       if (request.action === 'yukinobridge.get_runtime') response = ok(this.summary());
       else if (request.action === 'yukinobridge.get_events') response = ok(this.store.events({ botId,
         after: this.numericParam(request.params?.after, 0), limit: Math.min(this.numericParam(request.params?.limit, 100), 500) }));
@@ -106,30 +113,54 @@ export class Runtime {
         localActions: ['yukinobridge.get_runtime', 'yukinobridge.get_events', 'yukinobridge.get_capabilities'] });
       else if (request.action.startsWith('plugin.')) response = ok(await this.plugins.execute(botId, request.action, request.params ?? {}));
       else if (request.action === '.handle_quick_operation') {
-        await this.quickOperation(botId, request.params?.context as OneBotEvent, request.params?.operation); response = ok();
-      } else response = await this.queues.get(botId)!.run(() =>
-        withTimeout(driver.call(request, this.aborter.signal), this.config.actionTimeoutMs, this.aborter.signal));
+        await this.quickOperation(botId, request.params?.context as OneBotEvent, request.params?.operation, source); response = ok();
+      } else response = await this.queues.get(botId)!.run(async () => {
+        queueMs = performance.now() - started;
+        const remaining = request.timeout_ms === undefined ? Infinity : request.timeout_ms - queueMs;
+        if (remaining <= 0) throw new BotError(1504, '调用方的等待预算已在排队期间耗尽', { execution: 'rejected', phase: 'queue', retryable: false });
+        const timeoutMs = Math.max(1, Math.floor(Math.min(actionTimeout(this.config, request), remaining))), aborter = new AbortController();
+        const signal = AbortSignal.any([this.aborter.signal, aborter.signal]);
+        submitted = true; const executing = performance.now();
+        try { return await withTimeout(driver.call(request, signal, timeoutMs), timeoutMs + 100, this.aborter.signal); }
+        finally { executionMs = performance.now() - executing; aborter.abort(); }
+      }, { timeoutMs: Math.min(this.config.actionQueueTimeoutMs, request.timeout_ms ?? Infinity), signal: this.aborter.signal });
       if (!isResponse(response)) throw new BotError(1502, '驱动响应不符合 OneBot 格式');
       response = { ...response }; delete response.echo;
     } catch (error) {
-      response = failed(error instanceof BotError ? error.code : 1500, error instanceof BotError ? errorMessage(error) : '内部或上游错误，详情请查看管理日志');
+      response = failed(error instanceof BotError ? error.code : 1500, error instanceof BotError ? errorMessage(error) : '内部或上游错误，详情请查看管理日志',
+        { execution: !submitted || error instanceof BotError && error.code < 1500 ? 'rejected' : 'unknown', retryable: false, ...(error instanceof BotError ? error.details : {}) });
       if (!(error instanceof BotError)) this.logger.log('error', `动作执行失败: ${request.action}`, safeError(error));
     }
     if (Object.hasOwn(request, 'echo')) response.echo = request.echo;
-    this.store.audit(botId, request.action, response, performance.now() - started, source); return response;
+    if (response.status === 'ok') response.execution ??= 'succeeded';
+    if (response.status === 'async') { response.execution ??= 'unknown'; response.retryable = false; }
+    this.store.audit(botId, request.action, response, performance.now() - started, source, {
+      queueMs: submitted ? queueMs : performance.now() - started, executionMs, media: actionTimeout(this.config, request) !== this.config.actionTimeoutMs,
+      write: isWriteAction(request.action),
+    }); return response;
+  }
+  private authorize(botId: string, action: string, source: string): void {
+    if (source === 'admin' || source.startsWith('plugin:') || source === 'quick-operation') return;
+    const client = source.startsWith('client:') ? this.config.apiClients.find(item => source === `client:${item.id}`) : undefined;
+    if (source.startsWith('client:') && (!client || !client.botIds.includes(botId)))
+      throw new BotError(1403, '调用方未获此账号授权');
+    const allowed = client?.allowActions ?? this.config.apiAllowActions;
+    const sensitive = ['get_cookies', 'get_csrf_token', 'get_credentials'];
+    if (!allowed.includes(action) && (!allowed.includes('*') || sensitive.includes(action)))
+      throw new BotError(1403, '调用方未获此动作授权');
   }
   private numericParam(value: unknown, fallback: number): number {
     if (value === undefined) return fallback;
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new BotError(1400, '游标和数量必须为非负整数');
     return value;
   }
-  async quickOperation(botId: string, event: OneBotEvent, operation: unknown): Promise<void> {
+  async quickOperation(botId: string, event: OneBotEvent, operation: unknown, source = 'quick-operation'): Promise<void> {
     if (!eventSchema.safeParse(event).success || !operation || typeof operation !== 'object' || Array.isArray(operation))
       throw new BotError(1400, '快速操作格式无效');
     if (event.self_id !== this.drivers.get(botId)?.selfId) throw new BotError(1400, '快速操作账号不匹配');
     const op = operation as Params;
     const checked = async (action: string, params: Params) => {
-      const result = await this.call(botId, { action, params }, 'quick-operation');
+      const result = await this.call(botId, { action, params }, source);
       if (result.status === 'failed') throw new BotError(result.retcode, result.message ?? '快速操作失败');
     };
     if (event.post_type === 'message') {
@@ -157,9 +188,15 @@ export class Runtime {
       queuedEvents: this.pluginQueues.get(id)!.size }));
   }
   summary(): Params {
-    return { name: 'YukinoBridge', version: '0.1.0', protocol: 'OneBot 11', uptimeMs: Date.now() - this.startedAt,
+    return { name: 'YukinoBridge', version: '0.2.0', protocol: 'OneBot 11', uptimeMs: Date.now() - this.startedAt,
       node: process.version, memoryMb: Math.round(process.memoryUsage().rss / 1048576), bots: this.bots(),
-      stats: this.store.stats(), plugins: this.plugins.list() };
+      stats: this.store.stats(), plugins: this.plugins.list(), metrics: this.store.actionMetrics(),
+      resources: { cpu: process.cpuUsage(), memory: process.memoryUsage(), databaseBytes: this.store.bytes() } };
+  }
+  retryDelivery(id: number): boolean {
+    const retried = this.store.retryDelivery(id);
+    if (retried) this.webhooks.kick();
+    return retried;
   }
   stop(): Promise<void> { return this.stopping ??= this.shutdown(); }
   private async shutdown(): Promise<void> {

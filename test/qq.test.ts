@@ -81,6 +81,11 @@ test('native IPC timeouts and cancellation release pending slots without replay'
   await assert.rejects(request, /取消/); assert.equal(child.size, 0);
 });
 
+test('native IPC accepts a per-request media budget independent of the default', async t => {
+  const { child } = processHarness(t, fixture.replace('HANDLER', `setTimeout(()=>console.log(JSON.stringify({type:'response',id:frame.id,response:{status:'ok',retcode:0,data:true}})),80);`), { timeoutMs: 20 });
+  assert.equal((await child.request('media', {}, undefined, 2000)).data, true);
+});
+
 const assembly = fileURLToPath(new URL('../native/YukinoBridge.QQ/bin/Release/net10.0/YukinoBridge.QQ.dll', import.meta.url));
 test('native driver keeps recovering after consecutive restart initialization failures', { skip: !existsSync(assembly), timeout: 15000 }, async t => {
   const directory = await temporaryDirectory('yukinobridge-native-recovery-');

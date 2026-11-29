@@ -5,6 +5,13 @@ artifacts
 .git
 .env
 yukinobridge.json
+yukinobridge.native.json
+candidate-media
 starbridge.json
 test
 *.log
+**/bin
+**/obj
+**/session.enc
+**/*.sqlite*
+.env.*

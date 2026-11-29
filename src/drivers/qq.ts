@@ -1,4 +1,5 @@
 import { access } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
@@ -8,9 +9,13 @@ import type { ActionRequest, ActionResponse, Params, Segment } from '../protocol
 import type { Driver, DriverHooks, DriverStatus } from './types.js';
 import { QqProcess } from './qq-process.js';
 import { QqProtection } from './qq-protection.js';
+import type { ProtectionPersistence } from './qq-protection.js';
+import { isWriteAction } from '../actions.js';
 
 type NativeConfig = Extract<BotConfig, { type: 'qq' }>;
-const defaultAssembly = fileURLToPath(new URL('../../native/YukinoBridge.QQ/bin/Release/net10.0/YukinoBridge.QQ.dll', import.meta.url));
+const publishedAssembly = fileURLToPath(new URL('../../native/qq/YukinoBridge.QQ.dll', import.meta.url));
+const defaultAssembly = existsSync(publishedAssembly) ? publishedAssembly
+  : fileURLToPath(new URL('../../native/YukinoBridge.QQ/bin/Release/net10.0/YukinoBridge.QQ.dll', import.meta.url));
 export const QQ_AUTH_OPERATIONS = ['status', 'login', 'logout', 'captcha', 'sms', 'restart'] as const;
 export type QqAuthOperation = typeof QQ_AUTH_OPERATIONS[number];
 const offlineActions = new Set(['get_status', 'get_version_info', 'can_send_image', 'can_send_record']);
@@ -49,10 +54,17 @@ export class QqDriver implements Driver {
   private recoveryAttempt = 0;
   private launchedAt = 0;
   private autoLoginPaused = false;
+  private restartCount = 0;
+  private lastEventAt?: number;
+  private lastSendSuccessAt?: number;
+  private resources?: DriverStatus['resources'];
   private readonly protection: QqProtection;
-  constructor(private readonly config: NativeConfig, private readonly hooks: DriverHooks, private readonly timeoutMs: number, private readonly maxFrameBytes: number) {
+  constructor(private readonly config: NativeConfig, private readonly hooks: DriverHooks, private readonly timeoutMs: number, private readonly maxFrameBytes: number, persistence?: ProtectionPersistence) {
     this.id = config.id; this.selfId = config.selfId;
-    this.protection = new QqProtection(config.protection);
+    this.autoLoginPaused = persistence?.load()?.autoLoginPaused ?? false;
+    this.protection = new QqProtection(config.protection, undefined, persistence ? {
+      load: () => persistence.load(), save: state => persistence.save({ ...state, autoLoginPaused: this.autoLoginPaused }),
+    } : undefined);
   }
   async start(): Promise<void> { this.stopping = false; await this.launch(); }
   private async launch(): Promise<void> {
@@ -73,16 +85,22 @@ export class QqDriver implements Driver {
           this.state = frame.state; this.connected = frame.connected;
           if (['captcha', 'sms', 'device', 'wrong_account', 'failed', 'expired', 'canceled', 'login_required', 'session_error'].includes(this.state)) this.autoLoginPaused = true;
           if (this.connected) { this.lastError = undefined; this.autoLoginPaused = false; }
+          this.protection.checkpoint();
           this.hooks.onState();
         } else if (frame.type === 'event') {
           const parsed = eventSchema.safeParse(frame.event);
           if (!parsed.success || parsed.data.self_id !== this.selfId) throw new Error();
+          this.lastEventAt = Date.now();
           this.hooks.onEvent(parsed.data);
+        } else if (frame.type === 'metrics') {
+          const metrics = frame.metrics as Params;
+          if (!metrics || !['memoryBytes', 'cpuMs', 'managedHeapBytes'].every(key => typeof metrics[key] === 'number' && Number.isFinite(metrics[key]) && metrics[key] >= 0)) throw new Error();
+          this.resources = metrics as NonNullable<DriverStatus['resources']>;
         } else throw new Error();
       },
       onExit: error => {
         if (performance.now() - this.launchedAt >= 60000) this.recoveryAttempt = 0;
-        this.connected = false; this.state = 'crashed'; this.lastError = error.message;
+        this.connected = false; this.state = 'crashed'; this.lastError = error.message; this.resources = undefined;
         this.hooks.onError(error); this.hooks.onState();
         if (!this.restarting) this.scheduleRecovery();
       },
@@ -92,6 +110,7 @@ export class QqDriver implements Driver {
       const autoLogin = this.config.autoLogin && !this.autoLoginPaused && this.protection.login(true);
       const response = await child.request('initialize', { selfId: this.selfId, dataDirectory: resolve(this.config.dataDirectory, this.id),
         sessionKeyEnv: this.config.sessionKeyEnv, mediaRoots: this.config.mediaRoots.map(root => resolve(root)), maxMediaBytes: this.config.maxMediaBytes,
+        mediaUrlOrigins: this.config.mediaUrlOrigins, maxActionMediaBytes: this.config.maxActionMediaBytes,
         autoLogin });
       if (response.status !== 'ok') throw new BotError(response.retcode, response.message ?? 'QQ 原生初始化失败');
       const data = response.data as Params;
@@ -114,6 +133,7 @@ export class QqDriver implements Driver {
   private restart(): Promise<void> {
     return this.restarting ??= (async () => {
       clearTimeout(this.retry); this.retry = undefined; await this.process?.stop();
+      this.restartCount++; this.resources = undefined;
       if (!this.stopping) await this.launch();
     })().catch(error => {
       if (!this.stopping) {
@@ -131,25 +151,30 @@ export class QqDriver implements Driver {
       if (this.connected) return this.manage('status');
       if (['connecting', 'qr', 'confirm', 'captcha', 'sms', 'device'].includes(this.state)) throw new BotError(1409, '已有登录或验证流程进行中，请先完成或退出该流程');
       this.protection.login(); this.autoLoginPaused = false;
+      this.protection.checkpoint();
     }
-    if (operation === 'logout') this.autoLoginPaused = true;
+    if (operation === 'logout') { this.autoLoginPaused = true; this.protection.checkpoint(); }
     const result = await this.process.request(`auth.${operation}`, params);
     if (result.status !== 'ok') throw new BotError(result.retcode, result.message ?? 'QQ 登录操作失败');
     return result.data;
   }
-  async call(request: ActionRequest, signal?: AbortSignal): Promise<ActionResponse> {
-    if (!this.process || this.stopping) throw new BotError(1503, 'QQ 原生驱动未运行');
-    if (signal?.aborted) throw new BotError(1503, 'QQ 动作已取消');
+  async call(request: ActionRequest, signal?: AbortSignal, timeoutMs = this.timeoutMs): Promise<ActionResponse> {
+    if (!this.process || this.stopping) throw new BotError(1503, 'QQ 原生驱动未运行', { execution: 'rejected', retryable: false });
+    if (signal?.aborted) throw new BotError(1503, 'QQ 动作已取消', { execution: 'rejected', retryable: false });
     const normalized = nativeRequest(request);
     const supported = this.actions.includes(normalized.action);
-    if (supported && !this.connected && !offlineActions.has(normalized.action)) throw new BotError(1503, 'QQ 账号尚未就绪，请先完成登录或验证');
-    const lease = supported ? this.protection.begin(normalized) : undefined;
+    if (supported && !this.connected && !offlineActions.has(normalized.action)) throw new BotError(1503, 'QQ 账号尚未就绪，请先完成登录或验证', { execution: 'rejected', retryable: false });
+    const lease = supported ? this.protection.begin(normalized, timeoutMs + this.config.protection.uncertainWindowMs) : undefined;
     try {
-      const response = await this.process.request('action', normalized as unknown as Params, signal);
-      lease?.finish(response.status !== 'failed' ? 'success' : response.retcode < 1500 ? 'rejected' : 'uncertain');
+      const response = await this.process.request('action', normalized as unknown as Params, signal, timeoutMs);
+      lease?.finish(response.execution === 'unknown' || response.status === 'async' ? 'uncertain' : response.status !== 'failed' ? 'success'
+        : response.execution === 'rejected' || response.retcode < 1500 ? 'rejected' : 'uncertain');
+      if (response.status === 'ok' && isWriteAction(request.action)) this.lastSendSuccessAt = Date.now();
+      if (response.status === 'failed' && response.execution === undefined)
+        return { ...response, execution: response.retcode < 1500 ? 'rejected' : 'unknown', retryable: false };
       return response;
     } catch (error) {
-      lease?.finish(error instanceof BotError && error.code < 1500 ? 'rejected' : 'uncertain'); throw error;
+      lease?.finish(error instanceof BotError && error.details.execution !== 'unknown' && (error.details.execution === 'rejected' || error.code < 1500) ? 'rejected' : 'uncertain'); throw error;
     }
   }
   capabilities(): { implementedActions: string[]; outgoingSegments: string[]; backend: string; realAccountVerified: boolean } {
@@ -157,10 +182,12 @@ export class QqDriver implements Driver {
   }
   status(): DriverStatus {
     return { connected: this.connected, kind: 'qq', pending: this.process?.size ?? 0, loginState: this.state,
+      restartCount: this.restartCount, lastEventAt: this.lastEventAt, lastSendSuccessAt: this.lastSendSuccessAt,
+      resources: this.resources,
       protection: { ...this.protection.status(), autoLoginPaused: this.autoLoginPaused }, ...(this.lastError ? { lastError: this.lastError } : {}) };
   }
   async stop(): Promise<void> {
     this.stopping = true; clearTimeout(this.retry); await this.restarting?.catch(() => undefined); await this.process?.stop();
-    this.connected = false; this.state = 'stopped'; this.hooks.onState();
+    this.connected = false; this.state = 'stopped'; this.resources = undefined; this.hooks.onState();
   }
 }

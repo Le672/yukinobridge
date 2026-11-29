@@ -26,12 +26,12 @@ export class HttpDriver implements Driver {
   async start(): Promise<void> {
     try { await this.call({ action: 'get_status' }); } catch { /* stays offline; later calls may recover */ }
   }
-  async call(request: ActionRequest, signal?: AbortSignal): Promise<ActionResponse> {
-    if (this.aborter.signal.aborted) throw new BotError(1503, '驱动已停止');
+  async call(request: ActionRequest, signal?: AbortSignal, timeoutMs = this.timeoutMs): Promise<ActionResponse> {
+    if (this.aborter.signal.aborted || signal?.aborted) throw new BotError(1503, '驱动已停止或操作已取消', { execution: 'rejected', retryable: false });
     this.pending++;
     try {
       const url = new URL(`${this.config.url.replace(/\/$/, '')}/${encodeURIComponent(request.action)}`);
-      const signals = [this.aborter.signal, AbortSignal.timeout(this.timeoutMs)]; if (signal) signals.push(signal);
+      const signals = [this.aborter.signal, AbortSignal.timeout(timeoutMs)]; if (signal) signals.push(signal);
       const response = await fetch(url, { method: 'POST', redirect: 'error', signal: AbortSignal.any(signals),
         headers: { Authorization: `Bearer ${this.config.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(request.params ?? {}) });
       if (!response.ok) throw new BotError(1502, `上游 HTTP ${response.status}`);

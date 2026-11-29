@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { qqProtectionDefaults } from '../src/config.js';
 import type { QqProtectionConfig } from '../src/config.js';
+import type { ProtectionState } from '../src/drivers/qq-protection.js';
 import { QqProtection } from '../src/drivers/qq-protection.js';
 import { nativeRequest, QqDriver } from '../src/drivers/qq.js';
 import { QqProcess } from '../src/drivers/qq-process.js';
@@ -99,6 +100,38 @@ test('native protection refuses excess tracking entries instead of evicting acti
   assert.throws(() => guard.begin(send(4097)), /记录已满/);
   assert.throws(() => guard.begin(send()), /重复/);
   at(600000); guard.begin(send(4097))!.finish('success');
+});
+
+test('rate rejections contain bounded retry hints and duplicates never authorize retries', () => {
+  const { guard, at } = protection();
+  guard.begin(send())!.finish('success');
+  assert.throws(() => guard.begin(send(2)), error => error instanceof BotError && error.details.execution === 'rejected'
+    && error.details.reason === 'account_interval' && error.details.retry_after_ms === 1000 && error.details.retryable === true);
+  at(3000);
+  assert.throws(() => guard.begin(send()), error => error instanceof BotError && error.details.reason === 'duplicate' && error.details.retryable === false);
+});
+
+test('unfinished reservations survive a whole runtime restart without storing message content', () => {
+  let saved: ProtectionState | undefined, now = 1000;
+  const persistence = { load: () => saved, save: (state: ProtectionState) => { saved = JSON.parse(JSON.stringify(state)) as ProtectionState; } };
+  const config = { ...qqProtectionDefaults, actionIntervalMs: 0, peerIntervalMs: 0 };
+  new QqProtection(config, () => now, persistence).begin(send(1, 'private message content'));
+  assert.ok(!JSON.stringify(saved).includes('private message content'));
+  const restarted = new QqProtection(config, () => now, persistence);
+  assert.equal(restarted.status().inFlight, false);
+  assert.throws(() => restarted.begin(send(2)), /冷却/);
+  now += config.failureCooldownMs;
+  assert.throws(() => restarted.begin(send(1, 'private message content')), /重复/);
+  now += config.uncertainWindowMs;
+  restarted.begin(send(1, 'private message content'))!.finish('success');
+});
+
+test('a slow uncertain send keeps its digest beyond the ordinary duplicate window', () => {
+  const { guard, at } = protection({ actionIntervalMs: 0, peerIntervalMs: 0 });
+  const pending = guard.begin(send())!;
+  at(120000); pending.finish('uncertain');
+  at(200000); assert.throws(() => guard.begin(send()), /重复/);
+  at(720000); guard.begin(send())!.finish('success');
 });
 
 test('native driver applies protection before IPC and retains it across bridge restart', async t => {

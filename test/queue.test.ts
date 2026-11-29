@@ -22,3 +22,19 @@ test('timeouts and aborts complete without unhandled late rejections', async () 
   const aborter = new AbortController(); const waiting = assert.rejects(withTimeout(delay(80), 500, aborter.signal), /关闭/);
   aborter.abort(); await waiting;
 });
+
+test('queue deadlines and cancellation remove work before dispatch while preserving remaining FIFO', async () => {
+  const queue = new ActionQueue(1, 4), sent: number[] = [];
+  let release!: () => void;
+  const first = queue.run(() => new Promise<void>(resolve => { release = resolve; }));
+  await delay(0);
+  const expired = queue.run(async () => { sent.push(1); }, { timeoutMs: 20 });
+  const aborter = new AbortController();
+  const canceled = queue.run(async () => { sent.push(2); }, { signal: aborter.signal });
+  const aborted = assert.rejects(canceled, error => (error as { details?: { execution: string } }).details?.execution === 'rejected');
+  aborter.abort();
+  await assert.rejects(expired, /排队超时/);
+  const last = queue.run(async () => { sent.push(3); });
+  release(); await Promise.all([first, aborted, last]);
+  assert.deepEqual(sent, [3]); assert.equal(queue.size, 0);
+});

@@ -1,0 +1,34 @@
+services:
+  yukinobridge-candidate:
+    build: .
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    group_add:
+      - "${YUKINOBRIDGE_MEDIA_GID:-10001}"
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    ports:
+      - "127.0.0.1:${YUKINOBRIDGE_CANDIDATE_PORT:-5701}:5700"
+    environment:
+      YUKINOBRIDGE_API_TOKEN: ${YUKINOBRIDGE_API_TOKEN:?Set a separate candidate API token}
+      YUKINOBRIDGE_ADMIN_TOKEN: ${YUKINOBRIDGE_ADMIN_TOKEN:?Set a separate candidate admin token}
+      YUKINOBRIDGE_SESSION_KEY: ${YUKINOBRIDGE_SESSION_KEY:?Save and reuse the candidate session key}
+      YUKINOBRIDGE_CORE_TOKEN: ${YUKINOBRIDGE_CORE_TOKEN:-}
+      YUKINOBRIDGE_VIDEO_TOKEN: ${YUKINOBRIDGE_VIDEO_TOKEN:-}
+      YUKINOBRIDGE_MANGA_TOKEN: ${YUKINOBRIDGE_MANGA_TOKEN:-}
+    volumes:
+      - ./yukinobridge.native.json:/app/yukinobridge.json:ro
+      - candidate-data:/app/data
+      - ${YUKINOBRIDGE_MEDIA_DIRECTORY:-./candidate-media}:/media:ro
+    stop_grace_period: 20s
+    networks: [candidate]
+networks:
+  candidate:
+    name: ${YUKINOBRIDGE_CANDIDATE_NETWORK:-yukinobridge-candidate}
+volumes:
+  candidate-data:

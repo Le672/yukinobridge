@@ -1,10 +1,28 @@
 namespace YukinoBridge.QQ;
 
-internal sealed class MediaSource(string[] roots, int maxBytes) : IDisposable
+internal sealed class MediaSource(string[] roots, int maxBytes, string[]? allowedOrigins = null, long maxActionBytes = 256 * 1024 * 1024) : IDisposable
 {
-    private readonly HttpClient client = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(60) };
+     private readonly HttpClient client = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(60) };
 
-    public async Task<MemoryStream> Read(string file)
+     public Stream Track(Stream stream, List<IDisposable> resources)
+     {
+         if (resources.OfType<Stream>().Sum(item => item.Length) + stream.Length > maxActionBytes)
+         { stream.Dispose(); throw new BridgeException(1413, "Action media size budget exceeded", true, "prepare", "media_budget"); }
+         resources.Add(stream); return stream;
+     }
+
+    public async Task<Stream> Read(string file)
+    {
+        try { return await ReadSource(file); }
+        catch (BridgeException) { throw; }
+        catch (FileNotFoundException) { throw new BridgeException(1404, "Media file is missing", true, "prepare", "media_missing"); }
+        catch (DirectoryNotFoundException) { throw new BridgeException(1404, "Media directory is missing", true, "prepare", "media_missing"); }
+        catch (UnauthorizedAccessException) { throw new BridgeException(1403, "Media file is unreadable", true, "prepare", "media_unreadable"); }
+        catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException)
+        { throw new BridgeException(1502, "Media preparation failed before SDK submission", true, "prepare", "media_unavailable"); }
+    }
+
+    private async Task<Stream> ReadSource(string file)
     {
         if (file.StartsWith("base64://", StringComparison.Ordinal))
         {
@@ -19,25 +37,27 @@ internal sealed class MediaSource(string[] roots, int maxBytes) : IDisposable
         {
             for (int redirects = 0; redirects <= 5; redirects++)
             {
-                if (url.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(url.UserInfo)) throw new BridgeException(1400, "Invalid media URL");
+                 if (url.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(url.UserInfo)) throw new BridgeException(1400, "Invalid media URL");
+                 if (allowedOrigins is not null && !allowedOrigins.Any(origin => new Uri(origin).GetLeftPart(UriPartial.Authority).Equals(url.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase)))
+                     throw new BridgeException(1403, "Media URL origin is not allowed", true, "prepare", "media_origin");
                 using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
                 if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } location)
                 { url = new Uri(url, location); continue; }
-                if (!response.IsSuccessStatusCode) throw new BridgeException(1502, "Media download failed");
+                if (!response.IsSuccessStatusCode) throw new BridgeException(1502, "Media download failed", true, "prepare", "media_download");
                 if (response.Content.Headers.ContentLength > maxBytes) throw new BridgeException(1413, "Media exceeds configured size limit");
                 await using var stream = await response.Content.ReadAsStreamAsync();
                 return await CopyBounded(stream);
             }
-            throw new BridgeException(1502, "Too many media redirects");
+            throw new BridgeException(1502, "Too many media redirects", true, "prepare", "media_redirects");
         }
         string path = Uri.TryCreate(file, UriKind.Absolute, out var local) && local.IsFile ? local.LocalPath : file;
         path = Canonical(path);
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         if (!roots.Any(root => path.StartsWith(Canonical(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, comparison)))
             throw new BridgeException(1403, "Local media file must be inside a configured mediaRoots directory");
-        await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (input.Length > maxBytes) throw new BridgeException(1413, "Media exceeds configured size limit");
-        return await CopyBounded(input);
+        var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (input.Length > maxBytes) { input.Dispose(); throw new BridgeException(1413, "Media exceeds configured size limit"); }
+        return input;
     }
 
     private async Task<MemoryStream> CopyBounded(Stream input)

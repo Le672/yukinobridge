@@ -28,14 +28,14 @@ internal sealed class MessageCodec(MessageIndex index, MediaSource media, long s
                     if (reference.Peer != peer || reference.Group != group) throw new BridgeException(1400, "Reply belongs to a different conversation");
                     builder.Reply(await resolve(messageId)); break;
                 case "image":
-                    var image = await media.Read(data.Text("file")); resources.Add(image);
+                    var image = media.Track(await media.Read(data.Text("file")), resources);
                     builder.Image(image, data.Text("summary", "[图片]"), checked((int)data.Number("sub_type", 0, 0, 100)), false); break;
                 case "record":
-                    var record = await media.Read(data.Text("file")); resources.Add(record); builder.Record(record); break;
+                    var record = media.Track(await media.Read(data.Text("file")), resources); builder.Record(record); break;
                 case "video":
-                    var video = await media.Read(data.Text("file")); resources.Add(video);
+                    var video = media.Track(await media.Read(data.Text("file")), resources);
                     Stream? thumbnail = null;
-                    if (data["thumb"] is not null) { thumbnail = await media.Read(data.Text("thumb")); resources.Add(thumbnail); }
+                    if (data["thumb"] is not null) thumbnail = media.Track(await media.Read(data.Text("thumb")), resources);
                     builder.Video(video, thumbnail); break;
                 case "json":
                     string json = data["data"] is JsonObject jsonObject ? jsonObject.ToJsonString() : data.Text("data");
@@ -69,8 +69,10 @@ internal sealed class MessageCodec(MessageIndex index, MediaSource media, long s
         long peer = message.Contact is BotGroupMember member ? member.Group.GroupUin
             : message.Contact.Uin == selfId ? message.Receiver.Uin : message.Contact.Uin;
         var segments = new JsonArray();
-        foreach (var entity in message.Entities)
-        {
+         foreach (var entity in message.Entities)
+         {
+             if (entity is ImageEntity observed) index.RememberImage(observed.FileUuid, id, observed.FileUrl);
+             if (entity is MultiMsgEntity observedForward) index.RememberForward(observedForward.ResId, peer, group);
             JsonObject segment = entity switch
             {
                 TextEntity text => Segment("text", new { text = text.Text }),
@@ -99,8 +101,12 @@ internal sealed class MessageCodec(MessageIndex index, MediaSource media, long s
             ["message_id"] = id, ["real_id"] = message.Sequence.ToString(), ["user_id"] = message.Contact.Uin,
             ["message"] = segments, ["raw_message"] = ToCq(segments), ["sender"] = sender,
         };
-        if (group) { result["group_id"] = peer; result["anonymous"] = null; }
-        else if (message.Type == MessageType.Temp) result["qq.temp_session"] = true;
+         if (group) { result["group_id"] = peer; result["anonymous"] = null; }
+         else
+         {
+             result["target_id"] = peer; result["peer_id"] = peer;
+             if (message.Type == MessageType.Temp) result["qq.temp_session"] = true;
+         }
         return result;
     }
 
