@@ -9,6 +9,7 @@
 | 锁定还原、原生构建与自检 | 通过，构建零警告零错误；新增图片标识边界、私聊会话字段、转发上下文持久化、媒体来源和总量限制自检 |
 | `npm run verify` | 类型检查、76 项测试、构建及编译产物冒烟通过；没有跳过原生离线进程测试 |
 | Node 24.22.3 | 完整 76 项测试通过；初次复核发现人工重试 Webhook 没有即时唤醒投递器，现已由 Runtime 重试入口唤醒并通过复测 |
+| GitHub Actions [CI #46252796601](https://github.com/Le672/yukinobridge/actions/runs/46252796601) | Windows/Linux × Node 24/26 共 4 组全通过；Linux/amd64 Docker build、read-only 非 root 容器原生离线 smoke 通过 |
 | 原生发行冒烟 | 打包路径程序集发现、SDK 版本、真实 .NET 离线 IPC、SQLite 和进程重启通过；未尝试 QQ 登录 |
 | Core 补丁 | 10 个桥接适配文件；临时基线 apply、输出内容、当前 Core 反向 apply 检查通过；明确排除 Core 的无关测试改动 |
 | 原生 publish | framework-dependent 发布成功，发布目录自检通过；确认 `runtimes/linux-x64/native/libe_sqlite3.so` 存在；自检运行宿主是 Windows，不是 Linux |
@@ -20,7 +21,7 @@
 
 扩大检查时发现 Core 既有 `test_recall_requires_message_in_current_group` 按旧群管理员权限期待撤回，与本轮开始时已有的“仅配置主人撤回机器人消息”规则不符。该测试现已使用主人和机器人发送者验证会话边界，并增加非主人不产生动作的断言，没有改动撤回权限。最初按包名运行引用/快照测试还遇到其既有顶层 `test_core` 导入方式，随后使用仓库发现模式运行并通过。
 
-尚未执行：Docker 镜像 build/run、Linux 宿主运行、真实 QQ 扫码与会话恢复、真实媒体播放/下载、两个独立侧车联调、真实新闻时段、备份恢复演练及正式切换。当前环境没有 Docker，也没有本轮可用的独立测试 QQ 与侧车运行环境；新增 Linux 容器 CI 和离线冒烟脚本将在发行提交上运行。
+尚未执行：本地 Docker 镜像 build/run、独立 Linux 宿主的候选环境完整部署、真实 QQ 扫码与会话恢复、真实媒体播放/下载、两个独立侧车联调、真实新闻时段、备份恢复演练及正式切换。当前环境没有 Docker，也没有本轮可用的独立测试 QQ 与侧车运行环境；容器构建及离线冒烟已由上述 Linux CI 执行通过。
 
 实施入口：[snowluma-migration.md](snowluma-migration.md)；实际调用与缺口：[qq-contract.md](qq-contract.md)。以下为此前基线记录。
 
