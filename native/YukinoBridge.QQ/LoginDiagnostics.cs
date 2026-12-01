@@ -56,7 +56,7 @@ internal sealed class LoginDiagnostics(Action<JsonObject> publish, Func<long>? c
                 ["attemptId"] = attemptId, ["sequence"] = ++sequence, ["startedAt"] = startedAt,
                 ["time"] = time, ["elapsedMs"] = Math.Max(0, time - startedAt), ["stage"] = stage, ["source"] = source,
                 ["code"] = code, ["exceptionType"] = exceptionType, ["sdkVersion"] = "Lagrange.Core/2.1.3",
-                ["bridgeVersion"] = "0.2.2", ["buildCommit"] = revision is not null && Regex.IsMatch(revision, "^[0-9a-f]{40}$") ? revision : null,
+                ["bridgeVersion"] = "0.2.3", ["buildCommit"] = revision is not null && Regex.IsMatch(revision, "^[0-9a-f]{40}$") ? revision : null,
                 ["os"] = OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsLinux() ? "linux" : OperatingSystem.IsMacOS() ? "macos" : "unknown",
             };
             latest = entry; events.Add(entry);

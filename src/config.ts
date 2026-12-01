@@ -27,6 +27,7 @@ const botSchema = z.discriminatedUnion('type', [
   z.object({ ...common, type: z.literal('qq'), assemblyPath: z.string().min(1).optional(),
     dataDirectory: z.string().min(1).default('./data/accounts'), sessionKeyEnv: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).default('YUKINOBRIDGE_SESSION_KEY'),
      signServerUrl: remoteUrl(['http:', 'https:']).optional(),
+     signServerProtocol: z.enum(['legacy', 'lagrange-v2']).default('legacy'),
      signServerTokenEnv: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).optional(),
      signServerTimeoutMs: z.number().int().min(1000).max(60000).default(10000),
      autoLogin: z.boolean().default(false), mediaRoots: z.array(z.string().min(1)).max(32).default(['./data/media']),
@@ -88,9 +89,16 @@ export const configSchema = z.object({
     for (const v of list) if (!ids.has(v.botId)) ctx.addIssue({ code: 'custom', message: `${name}: 未知 botId ${v.botId}` });
   }
   if (c.apiToken === c.adminToken) ctx.addIssue({ code: 'custom', message: '管理令牌和 API 令牌必须不同' });
-  for (const [index, bot] of c.bots.entries()) if (bot.type === 'qq' && bot.signServerTokenEnv) {
-    if (!bot.signServerUrl) ctx.addIssue({ code: 'custom', path: ['bots', index, 'signServerTokenEnv'], message: '签名服务令牌必须配合显式 signServerUrl 使用' });
-    if (bot.signServerTokenEnv === bot.sessionKeyEnv) ctx.addIssue({ code: 'custom', path: ['bots', index, 'signServerTokenEnv'], message: '签名服务令牌不能使用会话加密密钥' });
+  for (const [index, bot] of c.bots.entries()) if (bot.type === 'qq') {
+    const path = ['bots', index];
+    if (bot.signServerTokenEnv && !bot.signServerUrl) ctx.addIssue({ code: 'custom', path: [...path, 'signServerTokenEnv'], message: '签名服务令牌必须配合显式 signServerUrl 使用' });
+    if (bot.signServerTokenEnv === bot.sessionKeyEnv) ctx.addIssue({ code: 'custom', path: [...path, 'signServerTokenEnv'], message: '签名服务令牌不能使用会话加密密钥' });
+    if (bot.signServerProtocol === 'lagrange-v2') {
+      if (!bot.signServerTokenEnv) ctx.addIssue({ code: 'custom', path: [...path, 'signServerTokenEnv'], message: 'Lagrange V2 需要已绑定账号的签名令牌' });
+      const uri = URL.parse(bot.signServerUrl ?? '');
+      if (!uri || (uri.protocol !== 'https:' && !['127.0.0.1', '[::1]'].includes(uri.hostname)))
+        ctx.addIssue({ code: 'custom', path: [...path, 'signServerUrl'], message: 'Lagrange V2 需要完整的 HTTPS 签名地址' });
+    }
   }
   const loopback = ['127.0.0.1', '::1', 'localhost'].includes(c.host);
   if (!loopback && !c.allowRemote) ctx.addIssue({ code: 'custom', message: '远程监听必须显式设置 allowRemote=true' });

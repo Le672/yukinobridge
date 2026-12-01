@@ -2,7 +2,7 @@
 
 面向 QQ 的多账号 OneBot 11 运行时与机器人开发框架。TypeScript + Node.js 原生 HTTP + WebSocket + SQLite，附本地管理控制台、插件 SDK 和集成测试。
 
-**当前为 0.2.2 预发行版本。** 包含基于 `Lagrange.Core/2.1.3` 的实验性 QQ 原生驱动，通过本地 .NET 子进程映射登录、消息、媒体与部分群管理；也可连接已有 OneBot 协议端。原生路径已通过离线集成与自检，尚未完成真实账号端到端验收。没有 QQ 客户端注入代码或独立编写的 QQ 协议栈。详见 [原生 QQ 接入](docs/native-qq.md) 和 [功能与证据矩阵](docs/parity.md)。
+**当前为 0.2.3 预发行版本。** 包含基于 `Lagrange.Core/2.1.3` 的实验性 QQ 原生驱动，通过本地 .NET 子进程映射登录、消息、媒体与部分群管理；也可连接已有 OneBot 协议端。原生路径已通过离线集成与自检，尚未完成真实账号端到端验收。没有 QQ 客户端注入代码或独立编写的 QQ 协议栈。详见 [原生 QQ 接入](docs/native-qq.md) 和 [功能与证据矩阵](docs/parity.md)。
 
 ## 立即运行
 
@@ -44,7 +44,7 @@ macOS / Linux 使用 `npm` 即可。Windows PowerShell 如果禁止 `.ps1` 脚�
 
 ## 实验性原生 QQ 登录
 
-从源码安装 .NET SDK 后执行 `npm.cmd run native:build` 和 `npm.cmd run native:test`；0.2.2 运行包已包含原生组件，只需 .NET 10 运行时。使用 `examples/configs/qq.json` 配置 `type: "qq"`、自己的 QQ 号及会话密钥环境变量，并按 [签名服务配置](docs/native-qq.md#签名服务配置) 提供匹配的签名服务，再从控制台“QQ 登录”发起扫码。完整启动命令、密钥保管、动作范围与验证边界见 [原生 QQ 接入](docs/native-qq.md)。
+从源码安装 .NET SDK 后执行 `npm.cmd run native:build` 和 `npm.cmd run native:test`；0.2.3 运行包已包含原生组件，只需 .NET 10 运行时。使用 `examples/configs/qq.json` 配置 `type: "qq"`、自己的 QQ 号及会话密钥环境变量，并按 [签名服务配置](docs/native-qq.md#签名服务配置) 提供匹配的签名服务，再从控制台“QQ 登录”发起扫码。完整启动命令、密钥保管、动作范围与验证边界见 [原生 QQ 接入](docs/native-qq.md)。
 
 ## 连接真实协议端
 

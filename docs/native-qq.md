@@ -2,7 +2,7 @@
 
 工作区提供 `type: "qq"` 驱动：Node.js 为每个账号启动一个本地 .NET 子进程，通过有界 JSONL 标准输入/输出通信；QQ 登录和协议操作由固定版本的 `Lagrange.Core/2.1.3` 执行。不需要另行运行 OneBot 协议端，也没有新增桥接 TCP 监听端口。这是基于第三方 SDK 的接入实现，不是独立编写的 QQ 协议栈。
 
-**目前只完成离线集成、自检和故障恢复验证，尚无真实 QQ 账号登录或收发验收。** SDK/API 映射存在不代表当前 QQ 服务端接受所有操作；兼容性、权限与风控结果需要真实环境逐项验证。0.2.2 发行运行包包含 `native/qq` 原生程序集，驱动自动优先发现该目录；使用时需 .NET 10 运行时。Dockerfile 包含 Node + .NET 原生构建，隔离部署见 [替换实施](snowluma-migration.md)。
+**目前只完成离线集成、自检和故障恢复验证，尚无真实 QQ 账号登录或收发验收。** SDK/API 映射存在不代表当前 QQ 服务端接受所有操作；兼容性、权限与风控结果需要真实环境逐项验证。0.2.3 发行运行包包含 `native/qq` 原生程序集，驱动自动优先发现该目录；使用时需 .NET 10 运行时。Dockerfile 包含 Node + .NET 原生构建，隔离部署见 [替换实施](snowluma-migration.md)。
 
 ## 从源码启动
 
@@ -36,19 +36,20 @@ npm.cmd start -- --config yukinobridge.json
 
 ## 签名服务配置
 
-原生登录需要与 SDK Linux 协议匹配的签名服务。当前固定 SDK 的 Linux 应用版本为 `3.2.26-46494`、`AppClientVersion = 46494`，请求使用旧版 JSON 契约：`POST` 到完整的签名 URL，正文为 `{ "cmd": "…", "seq": 1, "src": "十六进制数据" }`；成功响应需要 `value.sign`、`value.token`、`value.extra` 三个十六进制字符串，其中 `sign` 不能为空。可选的顶层 `code` 必须为 `0`。这与 Milky 的 `sign/sec-sign` 契约不同，不能直接混用端点或只替换 URL 中的协议版本号。
+原生登录需要与 SDK Linux 协议匹配的签名服务。当前固定 SDK 的 Linux 应用版本为 `3.2.26-46494`、`AppClientVersion = 46494`。`signServerProtocol` 明确选择 `legacy` 或 `lagrange-v2`，默认保留 `legacy`。新版使用 [Lagrange V2 签名 API](https://acidify.ntqqrev.org/docs/yogurt/signing#pc-签名lagrange-v2) 的请求和响应字段，并要求服务授权绑定当前 `selfId`。
 
 在 QQ 账号配置对象内增加以下字段；URL 由自己掌控或明确信任的兼容服务提供：
 
 ```json
 {
   "signServerUrl": "env:YUKINOBRIDGE_SIGN_SERVER_URL",
+  "signServerProtocol": "lagrange-v2",
   "signServerTokenEnv": "YUKINOBRIDGE_SIGN_SERVER_TOKEN",
   "signServerTimeoutMs": 10000
 }
 ```
 
-启动前注入 `YUKINOBRIDGE_SIGN_SERVER_URL` 和服务自己的 `YUKINOBRIDGE_SIGN_SERVER_TOKEN`。无鉴权的服务删除 `signServerTokenEnv` 字段即可。令牌通过 `Authorization: Bearer …` 发送，仅从指定环境变量传给原生子进程，不放入 IPC 参数、账号摘要或诊断；不得复用会话加密密钥。容器部署需自行将这两个环境变量传入候选容器。签名服务会收到待签协议包，因此应明确其信任边界；远程连接使用 HTTPS。
+如果使用 Lagrange 服务，将 URL 设为 `https://sign.lagrangecore.org/api/sign/sec-sign`，并按[服务方指南](https://github.com/LagrangeDev/SignApiGuide)获取令牌及绑定测试 QQ。通过私有环境注入 URL 和令牌。签名服务会接收待签包、QQ 号和 SDK 设备标识，请使用明确信任的 HTTPS 服务。令牌只通过子进程环境和 `Authorization` 头传递，不能复用会话加密密钥。V2 在启动时检查 URL 和令牌是否配置，在发送请求前核对账号，并且不回退至其他签名端点。无鉴权的自有旧版服务可用 `legacy` 并省略 `signServerTokenEnv`。
 
 不填 URL 时仍使用 SDK 原来的 `https://sign.lagrangecore.org/api/sign/46494`。2026-12-01 本机对该地址的 GET 和模拟 POST 均得到 HTTP 404，因此**不能把默认地址当作已可用的服务**。此观察未登录 QQ，也不是 QQ 返回的拒绝码。桥接不会自行换到未知第三方签名服务。
 
@@ -91,6 +92,7 @@ npm.cmd start -- --config yukinobridge.json
 | `dataDirectory` | `./data/accounts` | 账号数据的父目录；实际目录追加 `id` |
 | `sessionKeyEnv` | `YUKINOBRIDGE_SESSION_KEY` | 保存随机 32 字节 Base64 密钥的环境变量名 |
 | `signServerUrl` | SDK 原有 Linux 签名地址 | 完整的兼容签名 POST URL；默认地址未保证可用，见上文 |
+| `signServerProtocol` | `legacy` | `legacy` 或 `lagrange-v2`，后者需要显式 URL 和绑定令牌 |
 | `signServerTokenEnv` | 未设置 | 可选签名服务 Bearer 令牌环境变量；要求显式 URL，不能复用会话密钥变量 |
 | `signServerTimeoutMs` | `10000` | 签名请求及响应读取共用的超时，允许 1 至 60 秒 |
 | `autoLogin` | `false` | 是否在启动或驱动恢复后主动尝试登录 |

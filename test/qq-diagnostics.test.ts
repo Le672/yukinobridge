@@ -6,7 +6,7 @@ import type { QqLoginDiagnostic } from '../src/drivers/qq-diagnostics.js';
 function loginDiagnostic(extra: Partial<QqLoginDiagnostic> = {}): QqLoginDiagnostic {
   return { attemptId: '012345abcdef', sequence: 1, startedAt: 1000, time: 1000, elapsedMs: 0,
     stage: 'connecting', source: 'attempt', code: null, exceptionType: null,
-    sdkVersion: 'Lagrange.Core/2.1.3', bridgeVersion: '0.2.2', buildCommit: null, os: 'linux', ...extra };
+    sdkVersion: 'Lagrange.Core/2.1.3', bridgeVersion: '0.2.3', buildCommit: null, os: 'linux', ...extra };
 }
 
 test('login diagnostic allowlist removes secrets and rejects unbounded or unknown fields', () => {

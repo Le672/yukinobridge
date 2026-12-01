@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json.Nodes;
+using Lagrange.Core.Common;
 
 namespace YukinoBridge.QQ;
 
@@ -76,6 +77,7 @@ internal static partial class SelfTest
             Throws(() => new QqSignProvider(new JsonObject { ["signServerTokenEnv"] = variable }, _ => { }), "signing token needs explicit endpoint");
             Throws(() => new QqSignProvider(new JsonObject { ["signServerUrl"] = "http://127.0.0.1/sign", ["signServerTokenEnv"] = variable,
                 ["sessionKeyEnv"] = variable }, _ => { }), "session key is never a signing token");
+            TestLagrangeV2Signing(options);
 
             var history = new LoginDiagnostics(_ => { }); history.Begin();
             history.Record("signing_error", "signer", 404, nameof(QqSigningException));
@@ -86,6 +88,44 @@ internal static partial class SelfTest
             TestSigningRedirect();
         }
         finally { Environment.SetEnvironmentVariable(variable, previous); }
+    }
+
+    private static void TestLagrangeV2Signing(JsonObject legacyOptions)
+    {
+        var options = (JsonObject)legacyOptions.DeepClone();
+        options["signServerProtocol"] = "lagrange-v2";
+        options["signServerUrl"] = "https://example.invalid/api/sign/sec-sign";
+        options["selfId"] = 12345;
+        var keystore = BotKeystore.CreateEmpty();
+        int requests = 0, failures = 0;
+        string body = "{\"code\":0,\"value\":{\"sec_sign\":\"aabb\",\"sec_token\":\"cc\",\"sec_extra\":\"\"}}";
+        using var signer = new QqSignProvider(options, _ => failures++, new SignHandler(async (request, _) => {
+            requests++;
+            Assert(request.RequestUri!.AbsolutePath == "/api/sign/sec-sign"
+                && request.Headers.Authorization?.ToString() == "Bearer private-signing-token", "V2 endpoint and authorization");
+            var payload = JsonNode.Parse(await request.Content!.ReadAsStringAsync())!.AsObject();
+            Assert(payload.Count == 6 && payload.Text("command") == "wtlogin.trans_emp" && payload.Number("seq") == 7
+                && payload.Number("uin") == 12345 && payload.Text("body") == "00abff"
+                && payload.Text("guid") == Convert.ToHexStringLower(keystore.Guid)
+                && payload.Text("qua") == "V1_LNX_NQ_3.2.26_46494_GW_B", "V2 uses SDK device and profile with configured QR identity");
+            return Response(HttpStatusCode.OK, body);
+        }), keystore);
+        byte[] packet = [0, 171, 255];
+        var value = signer.GetSecSign(0, "wtlogin.trans_emp", 7, packet).GetAwaiter().GetResult();
+        Assert(value?.SecSign is [0xAA, 0xBB] && value.SecToken is [0xCC] && value.SecExtra is [], "V2 signature reaches SDK");
+        try { signer.GetSecSign(65432, "wtlogin.trans_emp", 7, packet).GetAwaiter().GetResult(); throw new Exception("Expected wrong-account rejection"); }
+        catch (QqSigningException error) { Assert(error.HttpStatus is null && requests == 1 && failures == 1, "wrong account sends no signer request"); }
+        foreach (string malformed in new[] { SignedResponse, body.Replace("\"code\":0,", ""), body.Replace("aabb", "not-hex") })
+        {
+            string before = body;
+            body = malformed;
+            try { signer.GetSecSign(12345, "wtlogin.trans_emp", 7, packet).GetAwaiter().GetResult(); throw new Exception("Expected V2 response rejection"); }
+            catch (QqSigningException error) { Assert(error.HttpStatus == 200, "malformed V2 response rejects before QQ send"); }
+            finally { body = before; }
+        }
+        Assert(requests == 4 && failures == 4, "V2 requests are never automatically retried");
+        options.Remove("signServerTokenEnv");
+        Throws(() => new QqSignProvider(options, _ => { }, keystore: keystore), "V2 needs its bound token");
     }
 
     private static void TestSigningRedirect()

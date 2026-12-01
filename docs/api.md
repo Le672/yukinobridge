@@ -52,7 +52,7 @@
 | type | 附加字段 | 说明 |
 | --- | --- | --- |
 | `mock` | `nickname?` | 本地内存好友/群/消息，不登录 QQ |
-| `qq` | `assemblyPath?, dataDirectory?, sessionKeyEnv?, signServerUrl?, signServerTokenEnv?, signServerTimeoutMs?, autoLogin?, mediaRoots?, maxMediaBytes?, reconnectMs?, protection?` | 本地 .NET 进程调用固定版 Lagrange.Core；默认手动登录与写操作保护，详见 [原生 QQ 接入](native-qq.md) |
+| `qq` | `assemblyPath?, dataDirectory?, sessionKeyEnv?, signServerUrl?, signServerProtocol?, signServerTokenEnv?, signServerTimeoutMs?, autoLogin?, mediaRoots?, maxMediaBytes?, reconnectMs?, protection?` | 本地 .NET 进程调用固定版 Lagrange.Core；默认手动登录与写操作保护，详见 [原生 QQ 接入](native-qq.md) |
 | `ws` | `url, token, reconnectMs?` | 主动连接上游 Universal WS；指数退避与抖动，上限 30 秒 |
 | `reverse-ws` | `token` | 接收 `/upstream/<id>`；令牌 + X-Self-ID + Universal 角色 |
 | `http` | `url, token, eventToken, secret?` | 调用 `<url>/<action>`；事件 POST `/upstream/<id>/events` |

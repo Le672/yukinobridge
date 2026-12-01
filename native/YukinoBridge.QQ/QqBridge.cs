@@ -58,6 +58,7 @@ internal sealed partial class QqBridge(Action<object> emit) : IDisposable
         string[]? origins = options["mediaUrlOrigins"] is JsonArray urls ? urls.Select(url => url!.GetValue<string>()).ToArray() : null;
         media = new MediaSource(roots, checked((int)options.Number("maxMediaBytes", 64 * 1024 * 1024, 1024, 512 * 1024 * 1024)), origins,
             options.Number("maxActionMediaBytes", 256 * 1024 * 1024, 1024, 1024 * 1024 * 1024));
+        var keystore = vault.Load();
         signer = new QqSignProvider(options, error => {
             if (!disposed && loginCancellation is { IsCancellationRequested: false } && !diagnostics.Completed)
             {
@@ -65,9 +66,9 @@ internal sealed partial class QqBridge(Action<object> emit) : IDisposable
                 SetAuth("failed");
                 CancelLogin();
             }
-        });
+        }, keystore: keystore);
         context = BotFactory.Create(new BotConfig { Protocol = Protocols.Linux, AutoReconnect = true, AutoReLogin = false,
-            LogLevel = LogLevel.Warning, SignProvider = signer }, vault.Load());
+            LogLevel = LogLevel.Warning, SignProvider = signer }, keystore);
         codec = new MessageCodec(index, media, selfId, id => Resolve(id));
         wire = new QqWire(context);
         RegisterEvents();

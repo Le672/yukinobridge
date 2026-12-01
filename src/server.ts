@@ -134,7 +134,7 @@ export class YukinoBridgeServer {
     this.headers(res);
     if (this.stopping) throw new HttpError(503, '正在关闭');
     const url = new URL(req.url ?? '/', 'http://localhost'); const path = url.pathname;
-    if (req.method === 'GET' && path === '/healthz') { this.json(res, 200, { status: 'ok', service: 'yukinobridge', version: '0.2.2' }); return; }
+    if (req.method === 'GET' && path === '/healthz') { this.json(res, 200, { status: 'ok', service: 'yukinobridge', version: '0.2.3' }); return; }
     if (req.method === 'GET' && STATIC[path]) {
       const entry = STATIC[path]; const data = await readFile(new URL(`../web/${entry.file}`, import.meta.url));
       res.writeHead(200, { 'Content-Type': entry.type }); res.end(data); return;
@@ -326,7 +326,7 @@ export class YukinoBridgeServer {
     if (this.stopping) return;
     const ws = new WebSocket(client.url, { headers: { Authorization: `Bearer ${client.token}`,
       'X-Self-ID': String(this.runtime.drivers.get(client.botId)!.selfId), 'X-Client-Role': client.role,
-      'User-Agent': 'OneBot/11 YukinoBridge/0.2.2' }, maxPayload: this.config.maxBodyBytes,
+      'User-Agent': 'OneBot/11 YukinoBridge/0.2.3' }, maxPayload: this.config.maxBodyBytes,
       handshakeTimeout: this.config.actionTimeoutMs, perMessageDeflate: false });
     this.reverseSockets.set(client.id, ws);
     ws.on('open', () => { attempt = 0; this.addPeer(ws, client.botId, client.role); });

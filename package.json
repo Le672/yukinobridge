@@ -1,6 +1,6 @@
 {
   "name": "yukinobridge",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "YukinoBridge：面向 QQ 的多账号 OneBot 11 运行时与可扩展机器人框架",
   "repository": { "type": "git", "url": "git+https://github.com/Le672/yukinobridge.git" },
   "homepage": "https://github.com/Le672/yukinobridge#readme",

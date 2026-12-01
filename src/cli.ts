@@ -17,7 +17,7 @@ if (values.help) {
       port: process.env.PORT ? Number(process.env.PORT) : 5700,
     }) : await loadConfig(values.config!);
     server = new YukinoBridgeServer(config); const address = await server.start();
-    console.log(`\nYukinoBridge 0.2.2\n控制台: http://${address.host.includes(':') ? `[${address.host}]` : address.host}:${address.port}\n`);
+    console.log(`\nYukinoBridge 0.2.3\n控制台: http://${address.host.includes(':') ? `[${address.host}]` : address.host}:${address.port}\n`);
     if (values.demo) {
       console.log('演示模式：消息不会发送到真实 QQ。令牌仅在本次进程有效（设置环境变量可固定）。');
       console.log(`管理令牌: ${config.adminToken}\nOneBot API 令牌: ${config.apiToken}\n`);

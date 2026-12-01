@@ -12,7 +12,7 @@ const diagnosticSchema = z.object({
   source: z.enum(['attempt', 'qr', 'qr_query', 'verification', 'login', 'online', 'offline', 'sdk', 'signer', 'process']),
   code: z.number().int().min(-2147483648).max(2147483647).nullable(),
   exceptionType: z.string().regex(/^[A-Za-z][A-Za-z0-9`]{0,79}$/).nullable(),
-  sdkVersion: z.literal('Lagrange.Core/2.1.3'), bridgeVersion: z.literal('0.2.2'),
+  sdkVersion: z.literal('Lagrange.Core/2.1.3'), bridgeVersion: z.literal('0.2.3'),
   buildCommit: z.string().regex(/^[a-f0-9]{40}$/).nullable(), os: z.enum(['windows', 'linux', 'macos', 'unknown']),
 });
 export type QqLoginDiagnostic = z.infer<typeof diagnosticSchema>;

@@ -124,7 +124,8 @@ export class QqDriver implements Driver {
     try {
       const autoLogin = this.config.autoLogin && !this.autoLoginPaused && this.protection.login(true);
       const response = await child.request('initialize', { selfId: this.selfId, dataDirectory: resolve(this.config.dataDirectory, this.id),
-        signServerUrl: this.config.signServerUrl, signServerTokenEnv: this.config.signServerTokenEnv, signServerTimeoutMs: this.config.signServerTimeoutMs,
+        signServerUrl: this.config.signServerUrl, signServerProtocol: this.config.signServerProtocol,
+        signServerTokenEnv: this.config.signServerTokenEnv, signServerTimeoutMs: this.config.signServerTimeoutMs,
         sessionKeyEnv: this.config.sessionKeyEnv, mediaRoots: this.config.mediaRoots.map(root => resolve(root)), maxMediaBytes: this.config.maxMediaBytes,
         mediaUrlOrigins: this.config.mediaUrlOrigins, maxActionMediaBytes: this.config.maxActionMediaBytes,
         autoLogin });
