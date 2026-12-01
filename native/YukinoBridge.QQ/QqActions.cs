@@ -30,7 +30,7 @@ internal sealed partial class QqBridge
     {
         if (!Actions.Contains(action, StringComparer.Ordinal)) throw new BridgeException(1404, $"Native QQ action is not implemented: {action}");
         if (action == "get_status") return new { online = context!.IsOnline && context.BotUin == selfId, good = context.IsOnline && context.BotUin == selfId };
-        if (action == "get_version_info") return new { app_name = "YukinoBridge.QQ", app_version = "0.2.1", protocol_version = "v11", sdk = "Lagrange.Core/2.1.3" };
+        if (action == "get_version_info") return new { app_name = "YukinoBridge.QQ", app_version = "0.2.2", protocol_version = "v11", sdk = "Lagrange.Core/2.1.3" };
         if (action is "can_send_image" or "can_send_record") return new { yes = true };
         if (!context!.IsOnline || context.BotUin != selfId) throw new BridgeException(1503, "QQ account is offline or not authenticated", true, "admission", "offline");
         switch (action)

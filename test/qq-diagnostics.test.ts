@@ -6,7 +6,7 @@ import type { QqLoginDiagnostic } from '../src/drivers/qq-diagnostics.js';
 function loginDiagnostic(extra: Partial<QqLoginDiagnostic> = {}): QqLoginDiagnostic {
   return { attemptId: '012345abcdef', sequence: 1, startedAt: 1000, time: 1000, elapsedMs: 0,
     stage: 'connecting', source: 'attempt', code: null, exceptionType: null,
-    sdkVersion: 'Lagrange.Core/2.1.3', bridgeVersion: '0.2.1', buildCommit: null, os: 'linux', ...extra };
+    sdkVersion: 'Lagrange.Core/2.1.3', bridgeVersion: '0.2.2', buildCommit: null, os: 'linux', ...extra };
 }
 
 test('login diagnostic allowlist removes secrets and rejects unbounded or unknown fields', () => {
@@ -43,6 +43,16 @@ test('login history bounds events, retains failure outside the window, and expir
   time = 1000 + QQ_DIAGNOSTIC_RETENTION_MS;
   assert.equal(history.snapshot(), null);
   history.record(loginDiagnostic()); assert.equal(history.snapshot(), null);
+});
+
+test('signer HTTP failure remains distinct from QQ rejection and survives QR expiry', () => {
+  const history = new QqDiagnosticHistory(() => 2000);
+  const failure = loginDiagnostic({ sequence: 2, stage: 'signing_error', source: 'signer', code: 404, exceptionType: 'QqSigningException' });
+  history.record(loginDiagnostic()); history.record(failure);
+  history.record(loginDiagnostic({ sequence: 3, stage: 'timeout', source: 'qr_query', code: 17 }));
+  assert.deepEqual(history.snapshot()!.lastFailure, failure);
+  history.record(loginDiagnostic({ sequence: 4, stage: 'login_rejected', source: 'login', code: 123 }));
+  assert.equal(history.snapshot()!.lastFailure!.stage, 'login_rejected');
 });
 
 test('authoritative IPC snapshot fills in stderr races without duplicate events or cross-attempt failures', () => {

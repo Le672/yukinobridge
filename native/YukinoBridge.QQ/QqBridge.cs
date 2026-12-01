@@ -18,6 +18,7 @@ internal sealed partial class QqBridge(Action<object> emit) : IDisposable
     private MediaSource? media;
     private MessageCodec? codec;
     private QqWire? wire;
+    private QqSignProvider? signer;
     private long selfId;
     private readonly object stateLock = new();
     private readonly SemaphoreSlim loginGate = new(1);
@@ -57,7 +58,16 @@ internal sealed partial class QqBridge(Action<object> emit) : IDisposable
         string[]? origins = options["mediaUrlOrigins"] is JsonArray urls ? urls.Select(url => url!.GetValue<string>()).ToArray() : null;
         media = new MediaSource(roots, checked((int)options.Number("maxMediaBytes", 64 * 1024 * 1024, 1024, 512 * 1024 * 1024)), origins,
             options.Number("maxActionMediaBytes", 256 * 1024 * 1024, 1024, 1024 * 1024 * 1024));
-        context = BotFactory.Create(new BotConfig { Protocol = Protocols.Linux, AutoReconnect = true, AutoReLogin = false, LogLevel = LogLevel.Warning }, vault.Load());
+        signer = new QqSignProvider(options, error => {
+            if (!disposed && loginCancellation is { IsCancellationRequested: false } && !diagnostics.Completed)
+            {
+                diagnostics.Record("signing_error", "signer", error.HttpStatus, nameof(QqSigningException));
+                SetAuth("failed");
+                CancelLogin();
+            }
+        });
+        context = BotFactory.Create(new BotConfig { Protocol = Protocols.Linux, AutoReconnect = true, AutoReLogin = false,
+            LogLevel = LogLevel.Warning, SignProvider = signer }, vault.Load());
         codec = new MessageCodec(index, media, selfId, id => Resolve(id));
         wire = new QqWire(context);
         RegisterEvents();
@@ -241,7 +251,7 @@ internal sealed partial class QqBridge(Action<object> emit) : IDisposable
 
     public void Dispose()
     {
-        disposed = true; CancelLogin(); context?.Dispose(); media?.Dispose(); index?.Dispose();
+        disposed = true; CancelLogin(); context?.Dispose(); signer?.Dispose(); media?.Dispose(); index?.Dispose();
         // Vault operations are serialized; process shutdown bounds any outstanding save.
         if (loginTask is null || loginTask.IsCompleted) { vault?.Dispose(); loginCancellation?.Dispose(); }
     }

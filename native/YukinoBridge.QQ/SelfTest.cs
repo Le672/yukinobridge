@@ -6,11 +6,12 @@ using Lagrange.Core.Message;
 
 namespace YukinoBridge.QQ;
 
-internal static class SelfTest
+internal static partial class SelfTest
 {
     internal static void Run()
     {
         TestLoginDiagnostics();
+        TestSigning();
         string directory = Path.Combine(Path.GetTempPath(), "yukinobridge-qq-test-" + Guid.NewGuid().ToString("N"));
         string keyVariable = "YUKINOBRIDGE_QQ_SELF_TEST_KEY";
         string key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));

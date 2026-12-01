@@ -43,11 +43,60 @@ test('native QQ configuration has explicit private key environment and manual lo
   assert.equal(bot.autoLogin, false); assert.equal(bot.sessionKeyEnv, 'YUKINOBRIDGE_SESSION_KEY');
   assert.deepEqual(bot.mediaRoots, ['./data/media']);
   assert.deepEqual(bot.protection, qqProtectionDefaults);
+  assert.equal(bot.signServerTimeoutMs, 10000); assert.equal(bot.signServerUrl, undefined);
   const partial = configuration({ bots: [{ id: 'native', type: 'qq', selfId: 12345, protection: { maxActionsPerMinute: 10 } }] }).bots[0]!;
   if (partial.type === 'qq') assert.deepEqual(partial.protection, { ...qqProtectionDefaults, maxActionsPerMinute: 10 });
   assert.equal(configSchema.safeParse({ ...config, bots: [{ ...bot, protection: { loginCooldownMs: 0 } }] }).success, false);
   assert.equal(configSchema.safeParse({ ...config, bots: [{ ...bot, protection: { maxActionsPerMinute: 0 } }] }).success, false);
   assert.equal(configSchema.safeParse({ ...config, bots: [{ ...bot, sessionKeyEnv: 'bad-env-name' }] }).success, false);
+});
+
+test('native signing configuration validates endpoint, credentials and bounded timeouts', () => {
+  const base = configuration({ bots: [{ id: 'native', type: 'qq', selfId: 12345 }] });
+  const bot = base.bots[0]!;
+  for (const options of [
+    { signServerUrl: 'file:///private' }, { signServerUrl: 'https://user:secret@example.invalid/sign' },
+    { signServerUrl: 'https://example.invalid/sign#secret' }, { signServerTokenEnv: 'PRIVATE_TOKEN' },
+    { signServerUrl: 'https://example.invalid/sign', signServerTokenEnv: 'YUKINOBRIDGE_SESSION_KEY' },
+    { signServerTimeoutMs: 0 }, { signServerTimeoutMs: 60001 },
+  ]) assert.equal(configSchema.safeParse({ ...base, bots: [{ ...bot, ...options }] }).success, false);
+  assert.equal(configSchema.safeParse({ ...base, bots: [{ ...bot, signServerUrl: 'http://127.0.0.1:8080/sign',
+    signServerTokenEnv: 'PRIVATE_SIGNER_TOKEN', signServerTimeoutMs: 5000 }] }).success, true);
+});
+
+test('native signer receives its configured secret only through the child environment', async t => {
+  const keyVariable = 'YUKINOBRIDGE_SIGN_CONFIG_TEST_KEY', tokenVariable = 'YUKINOBRIDGE_SIGN_CONFIG_TEST_TOKEN';
+  const previousKey = process.env[keyVariable], previousToken = process.env[tokenVariable];
+  process.env[keyVariable] = randomBytes(32).toString('base64'); process.env[tokenVariable] = 'private-signer-token';
+  t.after(() => {
+    if (previousKey === undefined) delete process.env[keyVariable]; else process.env[keyVariable] = previousKey;
+    if (previousToken === undefined) delete process.env[tokenVariable]; else process.env[tokenVariable] = previousToken;
+  });
+  let childOptions: QqProcessOptions | undefined, initialization: Params | undefined;
+  t.mock.method(QqProcess.prototype, 'start', function(this: QqProcess) { childOptions = Reflect.get(this, 'options') as QqProcessOptions; });
+  t.mock.method(QqProcess.prototype, 'stop', async () => {});
+  t.mock.method(QqProcess.prototype, 'request', async (method: string, params: Params = {}) => {
+    if (method === 'initialize') { initialization = params; return ok({ protocol: 'YukinoBridge.QQ/1', actions: [], messageSegments: [] }); }
+    return ok({});
+  });
+  const bot = configuration({ bots: [{ id: 'native', type: 'qq', selfId: 12345, sessionKeyEnv: keyVariable,
+    assemblyPath: fileURLToPath(import.meta.url), signServerUrl: 'http://127.0.0.1:8080/sign',
+    signServerTokenEnv: tokenVariable, signServerTimeoutMs: 5000 }] }).bots[0]!;
+  if (bot.type !== 'qq') throw new Error('Expected native driver');
+  const driver = new QqDriver(bot, { onEvent() {}, onState() {}, onError(error) { throw error; } }, 5000, 2 * 1024 * 1024);
+  t.after(() => driver.stop()); await driver.start();
+  assert.equal(childOptions!.env![tokenVariable], 'private-signer-token');
+  assert.equal(initialization!.signServerUrl, bot.signServerUrl); assert.equal(initialization!.signServerTokenEnv, tokenVariable);
+  assert.equal(initialization!.signServerTimeoutMs, 5000);
+  assert.ok(!JSON.stringify(initialization).includes('private-signer-token'));
+  assert.ok(!JSON.stringify(driver.status()).includes('private-signer-token'));
+  const now = Date.now();
+  childOptions!.onDiagnostic!({ attemptId: '012345abcdef', sequence: 1, startedAt: now, time: now, elapsedMs: 0,
+    stage: 'signing_error', source: 'signer', code: 404, exceptionType: 'QqSigningException', sdkVersion: 'Lagrange.Core/2.1.3',
+    bridgeVersion: '0.2.2', buildCommit: null, os: 'linux' });
+  assert.equal(driver.status().protection!.autoLoginPaused, true);
+  delete process.env[tokenVariable];
+  await assert.rejects(driver.manage('restart'), /签名服务令牌环境变量缺失或无效/);
 });
 
 function processHarness(t: { after(fn: () => Promise<void>): void }, body: string, extra: Partial<{ maxFrameBytes: number; timeoutMs: number }> = {}) {
@@ -94,7 +143,7 @@ test('native IPC accepts a per-request media budget independent of the default',
 test('native stderr discards raw and oversized SDK logs while accepting split allowlisted diagnostics', async t => {
   const entry = { attemptId: '012345abcdef', sequence: 1, startedAt: 1000, time: 1000, elapsedMs: 0,
     stage: 'login_rejected', source: 'login', code: 123, exceptionType: null, sdkVersion: 'Lagrange.Core/2.1.3',
-    bridgeVersion: '0.2.1', buildCommit: null, os: 'linux' };
+    bridgeVersion: '0.2.2', buildCommit: null, os: 'linux' };
   const line = QQ_DIAGNOSTIC_PREFIX + JSON.stringify({ ...entry, message: 'private SDK token', url: 'private verification URL' });
   const { child, diagnostics, exits } = processHarness(t, fixture.replace('HANDLER', `
     process.stderr.write('private SDK credentials\\n');
@@ -133,7 +182,7 @@ test('login diagnostics stay admin-only, preserve SDK rejection after expiry and
   const now = Date.now();
   const start: QqLoginDiagnostic = { attemptId: '012345abcdef', sequence: 1, startedAt: now, time: now, elapsedMs: 0,
     stage: 'connecting', source: 'attempt', code: null, exceptionType: null, sdkVersion: 'Lagrange.Core/2.1.3',
-    bridgeVersion: '0.2.1', buildCommit: null, os: 'linux' };
+    bridgeVersion: '0.2.2', buildCommit: null, os: 'linux' };
   const rejected: QqLoginDiagnostic = { ...start, sequence: 2, stage: 'login_rejected', source: 'login', code: 123 };
   const expired = { ...start, sequence: 3, stage: 'timeout', source: 'qr_query', code: 17 };
   channels[0]!.onDiagnostic!(start);

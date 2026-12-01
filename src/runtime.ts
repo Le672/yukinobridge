@@ -188,7 +188,7 @@ export class Runtime {
       queuedEvents: this.pluginQueues.get(id)!.size }));
   }
   summary(): Params {
-    return { name: 'YukinoBridge', version: '0.2.1', protocol: 'OneBot 11', uptimeMs: Date.now() - this.startedAt,
+    return { name: 'YukinoBridge', version: '0.2.2', protocol: 'OneBot 11', uptimeMs: Date.now() - this.startedAt,
       node: process.version, memoryMb: Math.round(process.memoryUsage().rss / 1048576), bots: this.bots(),
       stats: this.store.stats(), plugins: this.plugins.list(), metrics: this.store.actionMetrics(),
       resources: { cpu: process.cpuUsage(), memory: process.memoryUsage(), databaseBytes: this.store.bytes() } };

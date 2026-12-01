@@ -16,6 +16,7 @@
     "assemblyPath": "/app/native/qq/YukinoBridge.QQ.dll",
     "dataDirectory": "/app/data/accounts",
     "sessionKeyEnv": "YUKINOBRIDGE_SESSION_KEY",
+    "signServerTimeoutMs": 10000,
     "autoLogin": false,
     "mediaRoots": ["/media/core", "/media/video", "/media/manga"],
     "mediaUrlOrigins": [],

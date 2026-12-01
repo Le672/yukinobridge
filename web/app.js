@@ -219,11 +219,11 @@ let authGeneration = 0;
 let authDiagnostics;
 const stageLabels = { connecting: '连接中', qr_pending: '等待扫码', confirmation_pending: '已扫码，等待手机确认',
   authenticating: '已确认，正在登录', captcha: '滑块验证', device: '设备验证', sms: '短信验证', online: '登录成功',
-  login_rejected: 'SDK 返回登录拒绝', timeout: '二维码过期', sdk_error: 'SDK 异常', canceled: '已取消',
+  login_rejected: 'SDK 返回登录拒绝', timeout: '二维码过期', sdk_error: 'SDK 异常', signing_error: '签名服务失败，请检查地址、协议版本与凭据', canceled: '已取消',
   wrong_account: '登录账号不匹配', unknown: '未提供明确失败原因' };
 function diagnosticDetail(entry) {
   return [entry.source === 'process' ? '原生进程在登录期间退出' : stageLabels[entry.stage] ?? entry.stage,
-    entry.code !== null ? `${entry.source === 'login' ? '登录' : entry.source === 'qr_query' ? '扫码' : '事件'}状态码 ${entry.code}` : '',
+    entry.code !== null ? `${entry.source === 'signer' ? '签名 HTTP ' : entry.source === 'login' ? '登录' : entry.source === 'qr_query' ? '扫码' : '事件'}状态码 ${entry.code}` : '',
     entry.exceptionType ?? ''].filter(Boolean).join(' · ');
 }
 function renderAuthDiagnostics(diagnostics) {

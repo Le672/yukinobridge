@@ -26,6 +26,9 @@ const botSchema = z.discriminatedUnion('type', [
   z.object({ ...common, type: z.literal('mock'), nickname: z.string().default('YukinoBridge 演示账号') }).strict(),
   z.object({ ...common, type: z.literal('qq'), assemblyPath: z.string().min(1).optional(),
     dataDirectory: z.string().min(1).default('./data/accounts'), sessionKeyEnv: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).default('YUKINOBRIDGE_SESSION_KEY'),
+     signServerUrl: remoteUrl(['http:', 'https:']).optional(),
+     signServerTokenEnv: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).optional(),
+     signServerTimeoutMs: z.number().int().min(1000).max(60000).default(10000),
      autoLogin: z.boolean().default(false), mediaRoots: z.array(z.string().min(1)).max(32).default(['./data/media']),
      mediaUrlOrigins: z.array(remoteUrl(['http:', 'https:']).refine(value => new URL(value).pathname === '/' && !new URL(value).search, '媒体来源必须为 origin')).max(64).optional(),
      maxMediaBytes: z.number().int().min(1024).max(512 * 1024 * 1024).default(64 * 1024 * 1024),
@@ -85,6 +88,10 @@ export const configSchema = z.object({
     for (const v of list) if (!ids.has(v.botId)) ctx.addIssue({ code: 'custom', message: `${name}: 未知 botId ${v.botId}` });
   }
   if (c.apiToken === c.adminToken) ctx.addIssue({ code: 'custom', message: '管理令牌和 API 令牌必须不同' });
+  for (const [index, bot] of c.bots.entries()) if (bot.type === 'qq' && bot.signServerTokenEnv) {
+    if (!bot.signServerUrl) ctx.addIssue({ code: 'custom', path: ['bots', index, 'signServerTokenEnv'], message: '签名服务令牌必须配合显式 signServerUrl 使用' });
+    if (bot.signServerTokenEnv === bot.sessionKeyEnv) ctx.addIssue({ code: 'custom', path: ['bots', index, 'signServerTokenEnv'], message: '签名服务令牌不能使用会话加密密钥' });
+  }
   const loopback = ['127.0.0.1', '::1', 'localhost'].includes(c.host);
   if (!loopback && !c.allowRemote) ctx.addIssue({ code: 'custom', message: '远程监听必须显式设置 allowRemote=true' });
   if (!loopback && !isIP(c.host)) ctx.addIssue({ code: 'custom', message: '远程监听 host 必须使用明确的 IP 地址' });

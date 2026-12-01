@@ -2,7 +2,7 @@
 
 工作区提供 `type: "qq"` 驱动：Node.js 为每个账号启动一个本地 .NET 子进程，通过有界 JSONL 标准输入/输出通信；QQ 登录和协议操作由固定版本的 `Lagrange.Core/2.1.3` 执行。不需要另行运行 OneBot 协议端，也没有新增桥接 TCP 监听端口。这是基于第三方 SDK 的接入实现，不是独立编写的 QQ 协议栈。
 
-**目前只完成离线集成、自检和故障恢复验证，尚无真实 QQ 账号登录或收发验收。** SDK/API 映射存在不代表当前 QQ 服务端接受所有操作；兼容性、权限与风控结果需要真实环境逐项验证。0.2.1 发行运行包包含 `native/qq` 原生程序集，驱动自动优先发现该目录；使用时需 .NET 10 运行时。Dockerfile 包含 Node + .NET 原生构建，隔离部署见 [替换实施](snowluma-migration.md)。
+**目前只完成离线集成、自检和故障恢复验证，尚无真实 QQ 账号登录或收发验收。** SDK/API 映射存在不代表当前 QQ 服务端接受所有操作；兼容性、权限与风控结果需要真实环境逐项验证。0.2.2 发行运行包包含 `native/qq` 原生程序集，驱动自动优先发现该目录；使用时需 .NET 10 运行时。Dockerfile 包含 Node + .NET 原生构建，隔离部署见 [替换实施](snowluma-migration.md)。
 
 ## 从源码启动
 
@@ -34,6 +34,26 @@ npm.cmd start -- --config yukinobridge.json
 
 扫码账号必须与 `selfId` 一致；不一致时驱动拒绝发布该账号的消息，需重启驱动后重试。出现滑块、短信或设备验证时，控制台会展示相应输入或链接。验证输入只走管理接口，不进入动作审计或事件持久化。
 
+## 签名服务配置
+
+原生登录需要与 SDK Linux 协议匹配的签名服务。当前固定 SDK 的 Linux 应用版本为 `3.2.26-46494`、`AppClientVersion = 46494`，请求使用旧版 JSON 契约：`POST` 到完整的签名 URL，正文为 `{ "cmd": "…", "seq": 1, "src": "十六进制数据" }`；成功响应需要 `value.sign`、`value.token`、`value.extra` 三个十六进制字符串，其中 `sign` 不能为空。可选的顶层 `code` 必须为 `0`。这与 Milky 的 `sign/sec-sign` 契约不同，不能直接混用端点或只替换 URL 中的协议版本号。
+
+在 QQ 账号配置对象内增加以下字段；URL 由自己掌控或明确信任的兼容服务提供：
+
+```json
+{
+  "signServerUrl": "env:YUKINOBRIDGE_SIGN_SERVER_URL",
+  "signServerTokenEnv": "YUKINOBRIDGE_SIGN_SERVER_TOKEN",
+  "signServerTimeoutMs": 10000
+}
+```
+
+启动前注入 `YUKINOBRIDGE_SIGN_SERVER_URL` 和服务自己的 `YUKINOBRIDGE_SIGN_SERVER_TOKEN`。无鉴权的服务删除 `signServerTokenEnv` 字段即可。令牌通过 `Authorization: Bearer …` 发送，仅从指定环境变量传给原生子进程，不放入 IPC 参数、账号摘要或诊断；不得复用会话加密密钥。容器部署需自行将这两个环境变量传入候选容器。签名服务会收到待签协议包，因此应明确其信任边界；远程连接使用 HTTPS。
+
+不填 URL 时仍使用 SDK 原来的 `https://sign.lagrangecore.org/api/sign/46494`。2026-12-01 本机对该地址的 GET 和模拟 POST 均得到 HTTP 404，因此**不能把默认地址当作已可用的服务**。此观察未登录 QQ，也不是 QQ 返回的拒绝码。桥接不会自行换到未知第三方签名服务。
+
+从 0.2.2 起，HTTP 失败、重定向、超时、无效 JSON、空/非十六进制签名、服务返回失败和超过 64 KiB 的响应都会拒绝本次签名，不向 SDK 返回可继续发包的空签名。不会跟随重定向或自动重试。登录中的失败会取消本次登录、清除二维码并暂停自动登录；管理诊断为 `stage: "signing_error"`、`source: "signer"`，`code` 为已收到的 HTTP 状态码或 `null`。HTTP 200 也可能因为签名内容无效而失败；服务响应原文和凭据不会进入诊断。在线动作中的签名失败保留现有未知结果语义，不自动重放。
+
 ## 登录诊断与对照复测
 
 “QQ 登录”页显示当前阶段、本轮最后一个有效失败和事件时间线；“复制脱敏诊断”可导出本轮记录。管理接口 `GET /admin/bots/<id>/auth` 的 `diagnostics` 提供相同信息，必须使用管理令牌。普通 OneBot 令牌不能读取，认证记录不会进入消息事件、动作审计、通用日志或数据库。
@@ -47,6 +67,7 @@ npm.cmd start -- --config yukinobridge.json
 | `login_rejected` | `BotLoginEvent` 明确返回失败；`code` 为该事件公开的数字码 |
 | `timeout` | SDK 报告二维码过期；扫码查询码 `17` 不是登录拒绝码 |
 | `sdk_error` | 桥接捕获 SDK 调用或登录事件处理异常，只保留异常类型 |
+| `signing_error` | 签名服务不可用或响应无效；`source: signer` 的 `code` 是 HTTP 状态码，与 QQ 登录拒绝码区分 |
 | `unknown` | SDK 返回未识别状态、登录未成功且未提供原因、认证期间离线或原生进程退出；不推断腾讯拒绝原因 |
 | `online` / `wrong_account` / `canceled` | 已登录且身份匹配 / 扫错账号 / 已取消 |
 
@@ -69,6 +90,9 @@ npm.cmd start -- --config yukinobridge.json
 | `assemblyPath` | 优先 `native/qq/YukinoBridge.QQ.dll`，否则源码构建目录 | 可指定已构建程序集的位置及其配套依赖 |
 | `dataDirectory` | `./data/accounts` | 账号数据的父目录；实际目录追加 `id` |
 | `sessionKeyEnv` | `YUKINOBRIDGE_SESSION_KEY` | 保存随机 32 字节 Base64 密钥的环境变量名 |
+| `signServerUrl` | SDK 原有 Linux 签名地址 | 完整的兼容签名 POST URL；默认地址未保证可用，见上文 |
+| `signServerTokenEnv` | 未设置 | 可选签名服务 Bearer 令牌环境变量；要求显式 URL，不能复用会话密钥变量 |
+| `signServerTimeoutMs` | `10000` | 签名请求及响应读取共用的超时，允许 1 至 60 秒 |
 | `autoLogin` | `false` | 是否在启动或驱动恢复后主动尝试登录 |
 | `mediaRoots` | `["./data/media"]` | 允许读取本地媒体的目录；可设为空数组 |
 | `maxMediaBytes` | `67108864` | 单份媒体最大字节数，允许 1 KiB 至 512 MiB |
@@ -125,6 +149,6 @@ npm.cmd run native:test
 npm.cmd run verify
 ```
 
-`.NET --self-test` 覆盖会话加密/篡改拒绝、账号锁、消息索引、申请 flag、媒体边界、协议编码及登录阶段/失败保留。Node.js 测试覆盖写操作并发/节流、滚动窗口、重复提交、失败冷却、保护记录容量、登录冷却、诊断脱敏/容量/到期、标准错误分片与超长行、认证管理鉴权和失败后不重复自动登录；另有真实 .NET 桥接进程的离线启动、管理鉴权、重启和连续初始化故障恢复。未构建程序集时，依赖真实原生进程的测试会跳过；因此单独通过 `npm run verify` 不能替代前两步。容器 CI 在只读文件系统、非 root、丢弃全部 capability 和禁止提权的条件下验证普通权限 `ping`、原生子进程及管理员就绪探测；离线账号应报告未就绪。
+`.NET --self-test` 覆盖会话加密/篡改拒绝、账号锁、消息索引、申请 flag、媒体边界、协议编码及登录阶段/失败保留；签名专项覆盖 SDK 原始签名命令集合、请求/响应契约、HTTP 404/503、重定向、超时、空/无效签名、响应大小、脱敏及真实回环 HTTP 的禁止重定向。Node.js 测试覆盖签名配置/子进程环境变量隔离、写操作并发/节流、滚动窗口、重复提交、失败冷却、保护记录容量、登录冷却、诊断脱敏/容量/到期、标准错误分片与超长行、认证管理鉴权和失败后不重复自动登录；另有真实 .NET 桥接进程的离线启动、管理鉴权、重启和连续初始化故障恢复。未构建程序集时，依赖真实原生进程的测试会跳过；因此单独通过 `npm run verify` 不能替代前两步。容器 CI 在只读文件系统、非 root、丢弃全部 capability 和禁止提权的条件下验证普通权限 `ping`、原生子进程及管理员就绪探测；离线账号应报告未就绪。
 
 真实账号扫码、会话恢复、消息/媒体/群操作与具体服务端版本的验收仍待执行，记录见 `docs/validation.md`。

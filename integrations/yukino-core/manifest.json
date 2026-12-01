@@ -1,5 +1,5 @@
 {
-  "bridgeVersion": "0.2.1",
+  "bridgeVersion": "0.2.2",
   "coreRepository": "https://github.com/Le672/yukino-core",
   "coreHead": "cdf39cb98595aa20fa4d1f2777e21b1851d30b31",
   "coreWorkspaceHadUncommittedChanges": true,

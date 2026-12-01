@@ -80,11 +80,16 @@ export class QqDriver implements Driver {
     for (const name of ['PATH', 'Path', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'DOTNET_ROOT', 'ProgramFiles'])
       if (process.env[name]) environment[name] = process.env[name];
     environment[this.config.sessionKeyEnv] = key;
+    if (this.config.signServerTokenEnv) {
+      const token = process.env[this.config.signServerTokenEnv];
+      if (!token || /[\r\n]/.test(token) || token.length > 8192) throw new BotError(1400, '签名服务令牌环境变量缺失或无效');
+      environment[this.config.signServerTokenEnv] = token;
+    }
     const child = new QqProcess({ executable: 'dotnet', args: [assembly], env: environment,
       maxFrameBytes: Math.min(this.maxFrameBytes, 2 * 1024 * 1024), timeoutMs: this.timeoutMs,
       onDiagnostic: event => {
         this.diagnostics.record(event);
-        if (!this.connected && ['login_rejected', 'timeout', 'sdk_error', 'canceled', 'wrong_account', 'unknown'].includes(event.stage)) {
+        if (!this.connected && ['login_rejected', 'timeout', 'sdk_error', 'signing_error', 'canceled', 'wrong_account', 'unknown'].includes(event.stage)) {
           this.autoLoginPaused = true; this.protection.checkpoint();
         }
       },
@@ -119,6 +124,7 @@ export class QqDriver implements Driver {
     try {
       const autoLogin = this.config.autoLogin && !this.autoLoginPaused && this.protection.login(true);
       const response = await child.request('initialize', { selfId: this.selfId, dataDirectory: resolve(this.config.dataDirectory, this.id),
+        signServerUrl: this.config.signServerUrl, signServerTokenEnv: this.config.signServerTokenEnv, signServerTimeoutMs: this.config.signServerTimeoutMs,
         sessionKeyEnv: this.config.sessionKeyEnv, mediaRoots: this.config.mediaRoots.map(root => resolve(root)), maxMediaBytes: this.config.maxMediaBytes,
         mediaUrlOrigins: this.config.mediaUrlOrigins, maxActionMediaBytes: this.config.maxActionMediaBytes,
         autoLogin });

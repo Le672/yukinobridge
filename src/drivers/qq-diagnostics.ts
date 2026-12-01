@@ -8,11 +8,11 @@ const diagnosticSchema = z.object({
   attemptId: z.string().regex(/^[a-f0-9]{12}$/), sequence: integer.min(1), startedAt: integer,
   time: integer, elapsedMs: integer,
   stage: z.enum(['connecting', 'qr_pending', 'confirmation_pending', 'authenticating', 'captcha', 'device', 'sms',
-    'online', 'login_rejected', 'timeout', 'sdk_error', 'canceled', 'wrong_account', 'unknown']),
-  source: z.enum(['attempt', 'qr', 'qr_query', 'verification', 'login', 'online', 'offline', 'sdk', 'process']),
+    'online', 'login_rejected', 'timeout', 'sdk_error', 'signing_error', 'canceled', 'wrong_account', 'unknown']),
+  source: z.enum(['attempt', 'qr', 'qr_query', 'verification', 'login', 'online', 'offline', 'sdk', 'signer', 'process']),
   code: z.number().int().min(-2147483648).max(2147483647).nullable(),
   exceptionType: z.string().regex(/^[A-Za-z][A-Za-z0-9`]{0,79}$/).nullable(),
-  sdkVersion: z.literal('Lagrange.Core/2.1.3'), bridgeVersion: z.literal('0.2.1'),
+  sdkVersion: z.literal('Lagrange.Core/2.1.3'), bridgeVersion: z.literal('0.2.2'),
   buildCommit: z.string().regex(/^[a-f0-9]{40}$/).nullable(), os: z.enum(['windows', 'linux', 'macos', 'unknown']),
 });
 export type QqLoginDiagnostic = z.infer<typeof diagnosticSchema>;
@@ -25,7 +25,7 @@ export function parseQqDiagnostic(input: unknown): QqLoginDiagnostic | undefined
   return result.success ? result.data : undefined;
 }
 function failurePriority(stage?: string): number {
-  return stage === 'login_rejected' || stage === 'wrong_account' ? 4 : stage === 'sdk_error' ? 3
+  return stage === 'login_rejected' || stage === 'wrong_account' ? 4 : stage === 'sdk_error' || stage === 'signing_error' ? 3
     : stage === 'timeout' || stage === 'canceled' ? 2 : stage === 'unknown' ? 1 : 0;
 }
 
