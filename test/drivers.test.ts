@@ -34,7 +34,8 @@ test('upstream WS rejects spoofed event identities and reconnects', async t => {
   const { server } = await setup(t, { bots: [{ id: 'alpha', selfId: 10000, type: 'ws', url, token: UPSTREAM, reconnectMs: 100 }] });
   await eventually(() => connections === 1); await eventually(() => server.runtime.logger.entries().some(v => v.message.includes('驱动异常')));
   assert.equal(server.runtime.store.events().length, 0);
-  [...wss.clients][0]!.terminate(); await eventually(() => connections >= 2);
+  [...wss.clients][0]!.terminate();
+  await eventually(() => connections >= 2 && server.runtime.drivers.get('alpha')!.status().connected);
   assert.equal(server.runtime.drivers.get('alpha')!.status().connected, true);
 });
 test('upstream timeout is bounded and a message mutation is not retried', async t => {
