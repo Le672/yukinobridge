@@ -26,6 +26,7 @@ internal sealed partial class QqBridge(Action<object> emit) : IDisposable
     private CancellationTokenSource? loginCancellation;
     private Task? loginTask;
     private JsonObject auth = new() { ["state"] = "stopped" };
+    private readonly LoginDiagnostics diagnostics = new(entry => Console.Error.WriteLine(LoginDiagnostics.Prefix + entry.ToJsonString()));
     private bool disposed;
 
     public Task<object?> Handle(JsonObject frame)
@@ -74,7 +75,13 @@ internal sealed partial class QqBridge(Action<object> emit) : IDisposable
         finally { writeGate.Release(); }
     }
 
-    private JsonObject AuthStatus() { lock (stateLock) return (JsonObject)auth.DeepClone(); }
+    private JsonObject AuthStatus()
+    {
+        lock (stateLock)
+        {
+            var status = (JsonObject)auth.DeepClone(); status["diagnostics"] = diagnostics.Snapshot(); return status;
+        }
+    }
     private object? Challenge(string type, JsonObject input)
     {
         if (AuthStatus().Text("state") != type) throw new BridgeException(1409, "QQ is not waiting for this verification step");
@@ -101,6 +108,7 @@ internal sealed partial class QqBridge(Action<object> emit) : IDisposable
             if (loginTask is { IsCompleted: false }) throw new BridgeException(1409, "A login attempt is already running");
             loginCancellation?.Dispose(); loginCancellation = new CancellationTokenSource();
             string? password = options["password"] is null ? null : options.Text("password");
+            diagnostics.Begin();
             SetAuth("connecting");
             loginTask = LoginCore(password, loginCancellation.Token);
             return AuthStatus();
@@ -113,18 +121,24 @@ internal sealed partial class QqBridge(Action<object> emit) : IDisposable
         try
         {
             bool success = password is null ? await context!.Login(token) : await context!.Login(selfId, password, token);
-            if (!success && !token.IsCancellationRequested && AuthStatus().Text("state") is not ("wrong_account" or "failed")) SetAuth("failed");
+            if (!token.IsCancellationRequested)
+            {
+                diagnostics.Finish(success);
+                if (!success && AuthStatus().Text("state") is not ("wrong_account" or "failed" or "expired" or "canceled")) SetAuth("failed");
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error)
         {
-            if (!disposed) { SetAuth("failed"); Console.Error.WriteLine($"QQ login failed ({error.GetType().Name})"); }
+            if (!disposed && !token.IsCancellationRequested)
+            { diagnostics.Record("sdk_error", "sdk", exceptionType: error.GetType().Name); SetAuth("failed"); }
         }
     }
 
     private async Task<object?> Logout()
     {
         CancelLogin();
+        diagnostics.Cancel();
         if (context!.IsOnline) await context.Logout();
         SetAuth("offline"); return AuthStatus();
     }
@@ -134,26 +148,45 @@ internal sealed partial class QqBridge(Action<object> emit) : IDisposable
     {
         void Register<T>(Action<T> handle) where T : Lagrange.Core.Events.EventBase => context!.EventInvoker.RegisterEvent<T>((_, evt) => {
             try { if (!disposed) handle(evt); }
-            catch (Exception error) { Console.Error.WriteLine($"QQ event failed ({typeof(T).Name}/{error.GetType().Name})"); }
+            catch (Exception error) {
+                if (loginCancellation is { IsCancellationRequested: false } && !diagnostics.Completed)
+                { diagnostics.Record("sdk_error", "sdk", exceptionType: error.GetType().Name); SetAuth("failed"); }
+                else Console.Error.WriteLine($"QQ event failed ({typeof(T).Name}/{error.GetType().Name})");
+            }
         });
-        Register<BotQrCodeEvent>(evt => SetAuth("qr", new JsonObject { ["url"] = evt.Url, ["qrImage"] = "data:image/png;base64," + Convert.ToBase64String(evt.Image) }));
-        Register<BotQrCodeQueryEvent>(evt => {
-            string? state = evt.State switch {
-                BotQrCodeQueryEvent.TransEmpState.WaitingForScan => "qr",
-                BotQrCodeQueryEvent.TransEmpState.WaitingForConfirm => "confirm",
-                BotQrCodeQueryEvent.TransEmpState.CodeExpired => "expired",
-                BotQrCodeQueryEvent.TransEmpState.Canceled => "canceled", _ => null };
-            if (state is not null) SetAuth(state, state is "qr" or "confirm" ? AuthStatus() : null);
+        void RegisterLogin<T>(Action<T> handle) where T : Lagrange.Core.Events.EventBase => Register<T>(evt => {
+            if (loginCancellation is { IsCancellationRequested: false }) handle(evt);
         });
-        Register<BotCaptchaEvent>(evt => SetAuth("captcha", new JsonObject { ["url"] = evt.CaptchaUrl }));
-        Register<BotNewDeviceVerifyEvent>(evt => SetAuth("device", new JsonObject { ["url"] = evt.Url }));
-        Register<BotSMSEvent>(evt => SetAuth("sms", new JsonObject { ["url"] = evt.Url }));
-        Register<BotLoginEvent>(evt => { if (!evt.Success) SetAuth("failed", new JsonObject { ["code"] = evt.State }); });
+        RegisterLogin<BotQrCodeEvent>(evt => {
+            if (diagnostics.Completed) return;
+            diagnostics.Record("qr_pending", "qr");
+            SetAuth("qr", new JsonObject { ["url"] = evt.Url, ["qrImage"] = "data:image/png;base64," + Convert.ToBase64String(evt.Image) });
+        });
+        RegisterLogin<BotQrCodeQueryEvent>(evt => {
+            if (diagnostics.Completed && evt.State is BotQrCodeQueryEvent.TransEmpState.WaitingForScan
+                or BotQrCodeQueryEvent.TransEmpState.WaitingForConfirm or BotQrCodeQueryEvent.TransEmpState.Confirmed) return;
+            string state = diagnostics.QrStatus(evt.State);
+            JsonObject? details = state is "qr" or "confirm" ? AuthStatus() : null;
+            details?.Remove("diagnostics"); SetAuth(state, details);
+        });
+        RegisterLogin<BotCaptchaEvent>(evt => { diagnostics.Record("captcha", "verification"); SetAuth("captcha", new JsonObject { ["url"] = evt.CaptchaUrl }); });
+        RegisterLogin<BotNewDeviceVerifyEvent>(evt => { diagnostics.Record("device", "verification"); SetAuth("device", new JsonObject { ["url"] = evt.Url }); });
+        RegisterLogin<BotSMSEvent>(evt => { diagnostics.Record("sms", "verification"); SetAuth("sms", new JsonObject { ["url"] = evt.Url }); });
+        RegisterLogin<BotLoginEvent>(evt => {
+            diagnostics.Record(evt.Success ? "authenticating" : "login_rejected", "login", evt.State);
+            if (!evt.Success) SetAuth("failed", new JsonObject { ["code"] = evt.State });
+        });
         Register<BotOnlineEvent>(_ => {
-            if (context!.BotUin != selfId) { SetAuth("wrong_account"); CancelLogin(); context.Dispose(); return; }
+            if (loginCancellation?.IsCancellationRequested == true) return;
+            if (context!.BotUin != selfId) { diagnostics.Record("wrong_account", "online"); SetAuth("wrong_account"); CancelLogin(); context.Dispose(); return; }
+            diagnostics.Record("online", "online");
             SetAuth("online"); Publish(new JsonObject { ["post_type"] = "meta_event", ["meta_event_type"] = "lifecycle", ["sub_type"] = "enable" });
         });
-        Register<BotOfflineEvent>(evt => { SetAuth(evt.Reason == BotOfflineEvent.Reasons.Disconnected ? "reconnecting" : "login_required"); });
+        Register<BotOfflineEvent>(evt => {
+            if (loginCancellation?.IsCancellationRequested == true) return;
+            if (!diagnostics.Completed) diagnostics.Record("unknown", "offline", (int)evt.Reason);
+            SetAuth(evt.Reason == BotOfflineEvent.Reasons.Disconnected ? "reconnecting" : "login_required");
+        });
         Register<BotRefreshKeystoreEvent>(evt => { _ = SaveSession(evt.Keystore); });
         Register<BotMessageEvent>(evt => { if (context!.BotUin == selfId) Publish(codec!.Decode(evt.Message)); });
         Register<BotGroupRecallEvent>(evt => Publish(new JsonObject { ["post_type"] = "notice", ["notice_type"] = "group_recall", ["group_id"] = evt.GroupUin,

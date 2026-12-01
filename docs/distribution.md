@@ -1,6 +1,6 @@
 # 运行发行包
 
-本次发行包使用 `yukinobridge-0.2.0-runtime.zip`（Windows 推荐）或 `yukinobridge-0.2.0-runtime.tar.gz`（Linux/macOS 推荐），解压后在 `yukinobridge-0.2.0` 目录中启动。已有发行附件保留发布时的名称。
+本次发行包使用 `yukinobridge-0.2.1-runtime.zip`（Windows 推荐）或 `yukinobridge-0.2.1-runtime.tar.gz`（Linux/macOS 推荐），解压后在 `yukinobridge-0.2.1` 目录中启动。已有发行附件保留发布时的名称。
 
 运行包已包含编译好的代码、Web 控制台、生产依赖及 `native/qq` 原生 QQ 程序集，**不需要 npm install 或编译**。仍需安装 Node.js **24.2+**，推荐 Node 24 LTS；原生 QQ 另需 **.NET 10 运行时**。压缩包不包含这两个运行时。运行包在 Windows 制作并验证解压运行，macOS 尚未实测；本次提交的跨平台及容器 CI 结果见发行页面。
 
@@ -36,12 +36,12 @@ node scripts/smoke.mjs
 
 安装 .NET 10 后，执行 `node scripts/native-smoke.mjs` 验证原生组件发现、真实子进程离线启动、SQLite 和重启；同样不会尝试 QQ 登录。独立原生自检为 `dotnet native/qq/YukinoBridge.QQ.dll --self-test`。
 
-原生账号从 `examples/configs/qq.json` 开始配置，完整步骤见 `docs/native-qq.md`。Core 适配补丁在 `integrations/yukino-core`，也单独提供 `yukinobridge-0.2.0-yukinocore-adapter.zip`；应用前必须运行 `git apply --check` 核对其 Core 工作区上下文。
+原生账号从 `examples/configs/qq.json` 开始配置，完整步骤见 `docs/native-qq.md`。Core 适配补丁在 `integrations/yukino-core`，也单独提供 `yukinobridge-0.2.1-yukinocore-adapter.zip`；应用前必须运行 `git apply --check` 核对其 Core 工作区上下文。
 
 发行页的 `SHA256SUMS.txt` 列出运行包、源码包和 `release-manifest.json` 的 SHA-256。Windows 可用 `Get-FileHash <文件> -Algorithm SHA256`；Linux 可用 `sha256sum -c SHA256SUMS.txt`（需同时下载清单中所有文件）；macOS 可用 `shasum -a 256 <文件>`。校验和用于检查下载完整性，未提供发行签名。
 
 ## 当前范围
 
-本次为 `v0.2.0` 预发行版本。实验性原生 QQ 可通过 .NET 子进程独立接入，也可继续连接已有 OneBot 协议端。真实 QQ 登录恢复、媒体上传和群管理仍需账号实测，尚未完成真实账号验收，也未达到与 LLBot / NapCat / SnowLuma 全面平齐。插件和自定义驱动是可信本地代码，共享宿主进程。
+本次为 `v0.2.1` 预发行版本。实验性原生 QQ 可通过 .NET 子进程独立接入，也可继续连接已有 OneBot 协议端。真实 QQ 登录恢复、媒体上传和群管理仍需账号实测，尚未完成真实账号验收，也未达到与 LLBot / NapCat / SnowLuma 全面平齐。插件和自定义驱动是可信本地代码，共享宿主进程。
 
 仓库为私有时，发行页面和附件也需要仓库访问权限。

@@ -1,4 +1,4 @@
-# Yukino Core 适配补丁 · YukinoBridge 0.2.0
+# Yukino Core 适配补丁 · YukinoBridge 0.2.1
 
 `adapter.patch` 只包含本轮桥接适配：大媒体共享引用、限速延期、超时预算、分类回执及相应用例。它保留 Core 原有的人格、插件、模型与数据库行为。`manifest.json` 记录对应 Core 提交、文件摘要及工作区上下文。
 
@@ -20,4 +20,4 @@ YUKINO_BRIDGE_MEDIA_PATH=/media/core
 
 Core 以可写方式挂载独占的媒体目录；桥接同路径只读挂载并加入 `mediaRoots`。具体权限、配额、保留期、超时和真实验收要求见桥接包中的 `docs/snowluma-migration.md` 及补丁新增的 `docs/YUKINOBRIDGE.md`。
 
-补丁可单独从发行附件 `yukinobridge-0.2.0-yukinocore-adapter.zip` 下载，也包含于桥接源码和运行包的 `integrations/yukino-core` 目录。
+补丁可单独从发行附件 `yukinobridge-0.2.1-yukinocore-adapter.zip` 下载，也包含于桥接源码和运行包的 `integrations/yukino-core` 目录。

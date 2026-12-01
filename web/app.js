@@ -216,18 +216,44 @@ const authHints = { online: '已登录', qr: '使用配置账号扫码', confirm
   captcha: '完成滑块验证', sms: '输入短信验证码', device: '完成设备验证', wrong_account: '请重启后使用配置账号登录',
   login_required: '请重新登录', failed: '请重试', connecting: '连接中', reconnecting: '重连中', session_error: '检查服务端日志' };
 let authGeneration = 0;
+let authDiagnostics;
+const stageLabels = { connecting: '连接中', qr_pending: '等待扫码', confirmation_pending: '已扫码，等待手机确认',
+  authenticating: '已确认，正在登录', captcha: '滑块验证', device: '设备验证', sms: '短信验证', online: '登录成功',
+  login_rejected: 'SDK 返回登录拒绝', timeout: '二维码过期', sdk_error: 'SDK 异常', canceled: '已取消',
+  wrong_account: '登录账号不匹配', unknown: '未提供明确失败原因' };
+function diagnosticDetail(entry) {
+  return [entry.source === 'process' ? '原生进程在登录期间退出' : stageLabels[entry.stage] ?? entry.stage,
+    entry.code !== null ? `${entry.source === 'login' ? '登录' : entry.source === 'qr_query' ? '扫码' : '事件'}状态码 ${entry.code}` : '',
+    entry.exceptionType ?? ''].filter(Boolean).join(' · ');
+}
+function renderAuthDiagnostics(diagnostics) {
+  authDiagnostics = diagnostics;
+  $('auth-copy-diagnostics').disabled = !diagnostics;
+  $('auth-attempt').textContent = diagnostics ? `尝试 ${diagnostics.attemptId} · ${new Date(diagnostics.startedAt).toLocaleString('zh-CN', { hour12: false })} · ${diagnostics.sdkVersion} · ${diagnostics.os}${diagnostics.buildCommit ? ` · ${diagnostics.buildCommit.slice(0, 12)}` : ''}` : '暂无登录尝试记录';
+  $('auth-stage').textContent = diagnostics ? `当前阶段：${diagnosticDetail(diagnostics)} · ${diagnostics.elapsedMs} ms` : '';
+  const failure = diagnostics?.lastFailure;
+  $('auth-failure').textContent = failure ? `最近失败：${diagnosticDetail(failure)} · ${time(failure.time)}${failure.stage === 'timeout' ? '（未收到明确的登录拒绝码）' : ''}` : '';
+  $('auth-timeline').replaceChildren(...(diagnostics?.events ?? []).map(entry => element('li', '', `${time(entry.time)} · +${entry.elapsedMs} ms · ${diagnosticDetail(entry)}`)));
+}
 function clearAuth() {
   authGeneration++; $('auth-qr').removeAttribute('src'); $('auth-qr').classList.add('hidden'); $('auth-hint').textContent = '暂无二维码';
   $('auth-verification').classList.add('hidden'); $('auth-link').removeAttribute('href');
   $('auth-captcha-form').classList.add('hidden'); $('auth-sms-form').classList.add('hidden');
   for (const id of ['auth-ticket', 'auth-randstr', 'auth-sms']) $(id).value = '';
+  renderAuthDiagnostics(null);
 }
 async function refreshAuth() {
   const bot = $('auth-bot').value; if (!bot) { clearAuth(); $('auth-state').textContent = '未配置账号'; return; }
   const generation = ++authGeneration;
-  const result = await json(`/admin/bots/${encodeURIComponent(bot)}/auth`);
+  let result;
+  try { result = await json(`/admin/bots/${encodeURIComponent(bot)}/auth`); }
+  catch (error) {
+    if (generation === authGeneration) { clearAuth(); $('auth-state').textContent = '登录状态暂不可用'; }
+    throw error;
+  }
   if (generation !== authGeneration || !token || $('auth-bot').value !== bot) return;
   $('auth-state').textContent = authLabels[result.state] ?? result.state;
+  renderAuthDiagnostics(result.diagnostics);
   $('auth-hint').textContent = authHints[result.state] ?? '点击「扫码登录」';
   const qr = typeof result.qrImage === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(result.qrImage) && ['qr', 'confirm'].includes(result.state);
   $('auth-qr').classList.toggle('hidden', !qr);
@@ -241,8 +267,13 @@ async function refreshAuth() {
 }
 async function manageAuth(operation, data = {}) {
   const bot = $('auth-bot').value; if (!bot) throw new Error('请先配置 QQ 原生账号');
+  if (['login', 'logout', 'restart'].includes(operation)) clearAuth();
   await json(`/admin/bots/${encodeURIComponent(bot)}/auth/${operation}`, data); await refreshAuth(); await refresh();
 }
+$('auth-copy-diagnostics').addEventListener('click', run(async () => {
+  if (!authDiagnostics) return;
+  await navigator.clipboard.writeText(JSON.stringify(authDiagnostics, null, 2)); notice('已复制脱敏登录诊断');
+}));
 $('auth-bot').addEventListener('change', run(async () => { clearAuth(); await refreshAuth(); }));
 $('auth-refresh').addEventListener('click', run(refreshAuth));
 for (const operation of ['login', 'logout', 'restart']) $('auth-' + operation).addEventListener('click', run(async event => {

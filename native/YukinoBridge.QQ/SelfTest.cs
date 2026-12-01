@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Lagrange.Core.Common;
+using Lagrange.Core.Events.EventArgs;
 using Lagrange.Core.Message;
 
 namespace YukinoBridge.QQ;
@@ -9,6 +10,7 @@ internal static class SelfTest
 {
     internal static void Run()
     {
+        TestLoginDiagnostics();
         string directory = Path.Combine(Path.GetTempPath(), "yukinobridge-qq-test-" + Guid.NewGuid().ToString("N"));
         string keyVariable = "YUKINOBRIDGE_QQ_SELF_TEST_KEY";
         string key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
@@ -98,6 +100,56 @@ internal static class SelfTest
             Throws(() => Proto.Parse([0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02]), "protobuf integer overflow");
         }
         finally { Environment.SetEnvironmentVariable(keyVariable, null); Directory.Delete(directory, true); }
+    }
+
+    private static void TestLoginDiagnostics()
+    {
+        long time = 1000;
+        var published = new List<JsonObject>();
+        var diagnostics = new LoginDiagnostics(published.Add, () => time);
+        Assert(diagnostics.Snapshot() is null, "no fabricated login attempt");
+        diagnostics.Begin();
+        string first = diagnostics.Snapshot()!.Text("attemptId");
+        Assert(first.Length == 12 && diagnostics.Snapshot()!.Text("stage") == "connecting", "login attempt identity");
+        time += 100; diagnostics.Record("qr_pending", "qr");
+        Assert(diagnostics.QrStatus(BotQrCodeQueryEvent.TransEmpState.WaitingForScan) == "qr", "waiting for scan mapping");
+        int count = published.Count;
+        diagnostics.QrStatus(BotQrCodeQueryEvent.TransEmpState.WaitingForScan);
+        Assert(published.Count == count, "repeated polling is coalesced");
+        time += 100; Assert(diagnostics.QrStatus(BotQrCodeQueryEvent.TransEmpState.WaitingForConfirm) == "confirm", "waiting for confirmation mapping");
+        time += 100; Assert(diagnostics.QrStatus(BotQrCodeQueryEvent.TransEmpState.Confirmed) == "connecting", "confirmed mapping");
+        diagnostics.Record("login_rejected", "login", 123);
+        time += 100; Assert(diagnostics.QrStatus(BotQrCodeQueryEvent.TransEmpState.CodeExpired) == "expired", "expired mapping");
+        diagnostics.Record("sdk_error", "sdk", exceptionType: nameof(IOException));
+        diagnostics.Record("unknown", "offline", 1); diagnostics.Finish(false);
+        var snapshot = diagnostics.Snapshot()!;
+        Assert(snapshot["lastFailure"]!.AsObject().Text("stage") == "login_rejected" && snapshot["lastFailure"]!["code"]!.GetValue<int>() == 123,
+            "expiry, network errors and login completion preserve explicit rejection");
+        Assert(snapshot.Number("elapsedMs") == 400, "elapsed login duration");
+        count = published.Count;
+        diagnostics.QrStatus(BotQrCodeQueryEvent.TransEmpState.WaitingForScan);
+        Assert(published.Count == count, "late polling cannot reactivate login");
+        snapshot["lastFailure"]!["code"] = 999;
+        Assert(diagnostics.Snapshot()!["lastFailure"]!["code"]!.GetValue<int>() == 123, "diagnostic snapshot isolation");
+        for (int i = 0; i < 100; i++) diagnostics.Record("unknown", "offline", i);
+        snapshot = diagnostics.Snapshot()!;
+        Assert(snapshot["events"]!.AsArray().Count == LoginDiagnostics.Capacity && snapshot.Flag("truncated"), "bounded login timeline");
+        Assert(snapshot["lastFailure"]!.AsObject().Text("stage") == "login_rejected", "failure survives timeline eviction");
+        time += LoginDiagnostics.RetentionMs;
+        Assert(diagnostics.Snapshot() is null, "diagnostic retention");
+        diagnostics.Begin();
+        Assert(diagnostics.Snapshot()!.Text("attemptId") != first && diagnostics.Snapshot()!["lastFailure"] is null, "new login clears previous failure");
+        diagnostics.QrStatus(BotQrCodeQueryEvent.TransEmpState.CodeExpired); diagnostics.Finish(false);
+        snapshot = diagnostics.Snapshot()!;
+        Assert(snapshot.Text("stage") == "timeout" && snapshot["lastFailure"]!.AsObject().Text("source") == "qr_query", "expiry is not a login rejection");
+        diagnostics.Begin(); diagnostics.QrStatus(BotQrCodeQueryEvent.TransEmpState.Invalid); diagnostics.Finish(false);
+        Assert(diagnostics.Snapshot()!.Text("stage") == "unknown", "unknown SDK status remains unknown");
+        diagnostics.Begin(); diagnostics.Finish(false);
+        Assert(diagnostics.Snapshot()!.Text("stage") == "unknown" && diagnostics.Snapshot()!["code"] is null, "missing SDK code remains null");
+        diagnostics.Begin(); diagnostics.Cancel(); diagnostics.Finish(false);
+        Assert(diagnostics.Snapshot()!.Text("stage") == "canceled", "manual cancellation has one outcome");
+        diagnostics.Begin(); diagnostics.Record("online", "online"); diagnostics.Finish(true);
+        Assert(diagnostics.Snapshot()!.Text("stage") == "online" && diagnostics.Snapshot()!["lastFailure"] is null, "successful login outcome");
     }
 
     private static void Assert(bool condition, string name) { if (!condition) throw new Exception("Self-test failed: " + name); }

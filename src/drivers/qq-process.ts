@@ -3,11 +3,14 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { BotError, isResponse } from '../protocol.js';
 import type { ActionResponse, Params } from '../protocol.js';
+import { parseQqDiagnostic, QQ_DIAGNOSTIC_PREFIX } from './qq-diagnostics.js';
+import type { QqLoginDiagnostic } from './qq-diagnostics.js';
 
 interface Pending { resolve(value: ActionResponse): void; reject(error: Error): void; dispose(): void }
 export interface QqProcessOptions {
   executable: string; args: string[]; env?: NodeJS.ProcessEnv; maxFrameBytes: number; timeoutMs: number;
   onFrame(frame: Params): void; onExit(error: Error): void;
+  onDiagnostic?(event: QqLoginDiagnostic): void;
 }
 
 /** Private, bounded JSONL channel. No TCP listener or intermediary OneBot endpoint. */
@@ -15,6 +18,8 @@ export class QqProcess {
   private child?: ChildProcessWithoutNullStreams;
   private pending = new Map<string, Pending>();
   private buffer: Buffer = Buffer.alloc(0);
+  private diagnosticBuffer: Buffer = Buffer.alloc(0);
+  private droppingDiagnostic = false;
   private closing = false;
   private exited = false;
   private closed?: Promise<void>;
@@ -27,8 +32,8 @@ export class QqProcess {
     });
     this.child = child; this.closed = new Promise(resolve => { this.resolveClosed = resolve; });
     child.stdout.on('data', (chunk: Buffer) => this.receive(chunk));
-    // SDK diagnostics may contain credentials or protocol packets; never copy them into logs.
-    child.stderr.resume();
+    // Consume raw SDK output without forwarding it. Only bounded, allowlisted bridge events survive.
+    child.stderr.on('data', (chunk: Buffer) => this.receiveDiagnostics(chunk));
     child.on('error', () => this.fail(new BotError(1503, '无法启动 QQ 原生进程；请检查 .NET 10 运行时和 native:build')));
     child.stdin.on('error', () => this.fail(new BotError(1503, 'QQ 原生进程输入通道已关闭')));
     child.on('close', code => {
@@ -54,6 +59,30 @@ export class QqProcess {
     });
   }
   get size(): number { return this.pending.size; }
+  private receiveDiagnostics(chunk: Buffer): void {
+    if (this.closing || this.exited) return;
+    let start = 0;
+    while (start < chunk.length) {
+      const newline = chunk.indexOf(10, start), end = newline === -1 ? chunk.length : newline;
+      const part = chunk.subarray(start, end);
+      if (!this.droppingDiagnostic) {
+        if (this.diagnosticBuffer.length + part.length > 4096) {
+          this.diagnosticBuffer = Buffer.alloc(0); this.droppingDiagnostic = true;
+        } else this.diagnosticBuffer = Buffer.concat([this.diagnosticBuffer, part]);
+      }
+      if (newline === -1) break;
+      if (!this.droppingDiagnostic) {
+        const line = this.diagnosticBuffer.toString('utf8').trimEnd();
+        if (line.startsWith(QQ_DIAGNOSTIC_PREFIX)) {
+          let parsed: unknown;
+          try { parsed = JSON.parse(line.slice(QQ_DIAGNOSTIC_PREFIX.length)); } catch { /* discard SDK text */ }
+          const event = parseQqDiagnostic(parsed);
+          if (event) this.options.onDiagnostic?.(event);
+        }
+      }
+      this.diagnosticBuffer = Buffer.alloc(0); this.droppingDiagnostic = false; start = end + 1;
+    }
+  }
   private receive(chunk: Buffer): void {
     if (this.closing || this.exited) return;
     this.buffer = Buffer.concat([this.buffer, chunk]);
@@ -84,7 +113,7 @@ export class QqProcess {
     if (this.exited) return;
     this.exited = true;
     for (const item of this.pending.values()) { item.dispose(); item.reject(error); }
-    this.pending.clear(); this.buffer = Buffer.alloc(0);
+    this.pending.clear(); this.buffer = this.diagnosticBuffer = Buffer.alloc(0);
     if (!this.closing) this.options.onExit(error);
   }
   async stop(): Promise<void> {

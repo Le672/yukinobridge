@@ -6,11 +6,12 @@ COPY src ./src
 RUN npm run build && npm prune --omit=dev
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0-noble AS native-build
+ARG BUILD_COMMIT=""
 WORKDIR /src
 COPY native/YukinoBridge.QQ/YukinoBridge.QQ.csproj native/YukinoBridge.QQ/packages.lock.json ./
 RUN dotnet restore --locked-mode
 COPY native/YukinoBridge.QQ/ ./
-RUN dotnet publish -c Release --no-restore --self-contained false -p:UseAppHost=false -o /publish \
+RUN dotnet publish -c Release --no-restore --self-contained false -p:UseAppHost=false -p:SourceRevisionId="$BUILD_COMMIT" -o /publish \
     && dotnet /publish/YukinoBridge.QQ.dll --self-test
 
 FROM mcr.microsoft.com/dotnet/runtime:10.0-noble
@@ -24,7 +25,9 @@ COPY package.json ./
 COPY web ./web
 COPY examples ./examples
 COPY scripts/container-smoke.mjs ./scripts/container-smoke.mjs
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libatomic1 \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libatomic1 iputils-ping \
+    && install -m 0755 /usr/bin/ping /usr/bin/ping.unprivileged \
+    && mv -f /usr/bin/ping.unprivileged /usr/bin/ping \
     && rm -rf /var/lib/apt/lists/* \
     && node --version && dotnet --list-runtimes \
     && mkdir -p /app/data /media/core /media/video /media/manga \

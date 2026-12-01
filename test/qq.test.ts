@@ -6,11 +6,16 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { nativeRequest, QqDriver } from '../src/drivers/qq.js';
 import { QqProcess } from '../src/drivers/qq-process.js';
+import type { QqProcessOptions } from '../src/drivers/qq-process.js';
+import { QqProtection } from '../src/drivers/qq-protection.js';
+import { ok } from '../src/protocol.js';
 import { configSchema, qqProtectionDefaults } from '../src/config.js';
 import { YukinoBridgeServer } from '../src/server.js';
 import { Logger } from '../src/log.js';
 import { ADMIN, API, configuration, eventually, temporaryDirectory } from './helpers.js';
 import type { ActionResponse, Params } from '../src/protocol.js';
+import { QQ_DIAGNOSTIC_PREFIX } from '../src/drivers/qq-diagnostics.js';
+import type { QqLoginDiagnostic } from '../src/drivers/qq-diagnostics.js';
 
 test('native messages decode CQ exactly once and preserve escaped literal text', () => {
   const request = nativeRequest({ action: 'send_group_msg', params: { group_id: 1, message: '&#91;CQ:at,qq=all&#93;[CQ:at,qq=42]' } });
@@ -46,11 +51,11 @@ test('native QQ configuration has explicit private key environment and manual lo
 });
 
 function processHarness(t: { after(fn: () => Promise<void>): void }, body: string, extra: Partial<{ maxFrameBytes: number; timeoutMs: number }> = {}) {
-  const exits: Error[] = [], frames: Params[] = [];
+  const exits: Error[] = [], frames: Params[] = [], diagnostics: QqLoginDiagnostic[] = [];
   const child = new QqProcess({ executable: process.execPath, args: ['--input-type=module', '-e', body],
     maxFrameBytes: extra.maxFrameBytes ?? 4096, timeoutMs: extra.timeoutMs ?? 2000,
-    onFrame: frame => frames.push(frame), onExit: error => exits.push(error) });
-  child.start(); t.after(() => child.stop()); return { child, frames, exits };
+    onFrame: frame => frames.push(frame), onExit: error => exits.push(error), onDiagnostic: event => diagnostics.push(event) });
+  child.start(); t.after(() => child.stop()); return { child, frames, exits, diagnostics };
 }
 const fixture = `import {createInterface} from 'node:readline';
 const lines=createInterface({input:process.stdin});
@@ -84,6 +89,87 @@ test('native IPC timeouts and cancellation release pending slots without replay'
 test('native IPC accepts a per-request media budget independent of the default', async t => {
   const { child } = processHarness(t, fixture.replace('HANDLER', `setTimeout(()=>console.log(JSON.stringify({type:'response',id:frame.id,response:{status:'ok',retcode:0,data:true}})),80);`), { timeoutMs: 20 });
   assert.equal((await child.request('media', {}, undefined, 2000)).data, true);
+});
+
+test('native stderr discards raw and oversized SDK logs while accepting split allowlisted diagnostics', async t => {
+  const entry = { attemptId: '012345abcdef', sequence: 1, startedAt: 1000, time: 1000, elapsedMs: 0,
+    stage: 'login_rejected', source: 'login', code: 123, exceptionType: null, sdkVersion: 'Lagrange.Core/2.1.3',
+    bridgeVersion: '0.2.1', buildCommit: null, os: 'linux' };
+  const line = QQ_DIAGNOSTIC_PREFIX + JSON.stringify({ ...entry, message: 'private SDK token', url: 'private verification URL' });
+  const { child, diagnostics, exits } = processHarness(t, fixture.replace('HANDLER', `
+    process.stderr.write('private SDK credentials\\n');
+    process.stderr.write(${JSON.stringify(QQ_DIAGNOSTIC_PREFIX)}+'not-json\\n');
+    process.stderr.write('x'.repeat(8192)+${JSON.stringify(line)}+'\\n');
+    const safe=${JSON.stringify(line)}+'\\r\\n';
+    process.stderr.write(safe.slice(0,15));
+    setTimeout(()=>{process.stderr.write(safe.slice(15));console.log(JSON.stringify({type:'response',id:frame.id,response:{status:'ok',retcode:0,data:true}}));},10);
+  `));
+  assert.equal((await child.request('test')).data, true);
+  await eventually(() => diagnostics.length === 1);
+  assert.deepEqual(diagnostics, [entry]); assert.equal(exits.length, 0);
+});
+
+test('login diagnostics stay admin-only, preserve SDK rejection after expiry and pause automatic recovery', async t => {
+  const variable = 'YUKINOBRIDGE_DIAGNOSTICS_TEST_KEY', previous = process.env[variable];
+  process.env[variable] = randomBytes(32).toString('base64');
+  const channels: QqProcessOptions[] = [], automatic: unknown[] = [];
+  let nativeDiagnostics: unknown = null;
+  t.mock.method(QqProcess.prototype, 'start', function(this: QqProcess) { channels.push(Reflect.get(this, 'options') as QqProcessOptions); });
+  t.mock.method(QqProcess.prototype, 'stop', async () => {});
+  t.mock.method(QqProtection.prototype, 'login', () => true);
+  t.mock.method(QqProcess.prototype, 'request', async (method: string, params: Params = {}) => {
+    if (method === 'initialize') {
+      automatic.push(params.autoLogin); nativeDiagnostics = null;
+      channels.at(-1)!.onFrame({ type: 'state', state: 'offline', connected: false });
+      return ok({ protocol: 'YukinoBridge.QQ/1', actions: ['get_status'], messageSegments: ['text'] });
+    }
+    if (method === 'auth.status') return ok({ state: nativeDiagnostics ? 'expired' : 'offline', diagnostics: nativeDiagnostics });
+    return ok({});
+  });
+  const server = new YukinoBridgeServer(configuration({ bots: [{ id: 'native', type: 'qq', selfId: 12345, sessionKeyEnv: variable,
+    assemblyPath: fileURLToPath(import.meta.url), autoLogin: true }] }), new Logger(true));
+  t.after(async () => { await server.close(); if (previous === undefined) delete process.env[variable]; else process.env[variable] = previous; });
+  const { port } = await server.start(), base = `http://127.0.0.1:${port}`;
+  const now = Date.now();
+  const start: QqLoginDiagnostic = { attemptId: '012345abcdef', sequence: 1, startedAt: now, time: now, elapsedMs: 0,
+    stage: 'connecting', source: 'attempt', code: null, exceptionType: null, sdkVersion: 'Lagrange.Core/2.1.3',
+    bridgeVersion: '0.2.1', buildCommit: null, os: 'linux' };
+  const rejected: QqLoginDiagnostic = { ...start, sequence: 2, stage: 'login_rejected', source: 'login', code: 123 };
+  const expired = { ...start, sequence: 3, stage: 'timeout', source: 'qr_query', code: 17 };
+  channels[0]!.onDiagnostic!(start);
+  channels[0]!.onDiagnostic!(rejected);
+  assert.equal(server.runtime.drivers.get('native')!.status().protection!.autoLoginPaused, true);
+  // The stdout snapshot must fill in a stderr event that has not arrived yet.
+  nativeDiagnostics = { ...expired, events: [start, rejected, expired], lastFailure: rejected };
+  channels[0]!.onFrame({ type: 'state', state: 'expired', connected: false });
+  const statusUrl = base + '/admin/bots/native/auth';
+  assert.equal((await fetch(statusUrl)).status, 401);
+  assert.equal((await fetch(statusUrl, { headers: { Authorization: `Bearer ${API}` } })).status, 401);
+  const status = await (await fetch(statusUrl, { headers: { Authorization: `Bearer ${ADMIN}` } })).json() as Params;
+  const diagnostic = status.diagnostics as { lastFailure: QqLoginDiagnostic; events: QqLoginDiagnostic[] };
+  assert.equal(diagnostic.lastFailure.code, 123); assert.equal(diagnostic.lastFailure.stage, 'login_rejected');
+  assert.equal(diagnostic.events.length, 3); assert.equal(status.qrImage, undefined);
+  assert.equal(server.runtime.store.events().length, 0); assert.equal(server.runtime.store.audits().length, 0);
+  assert.ok(!JSON.stringify(server.runtime.summary()).includes('attemptId'));
+  assert.ok(!JSON.stringify(server.runtime.logger.entries()).includes('attemptId'));
+  const driver = server.runtime.drivers.get('native') as QqDriver;
+  const restarted = await driver.manage('restart') as Params;
+  assert.deepEqual(automatic, [true, false]);
+  assert.equal((restarted.diagnostics as { lastFailure: QqLoginDiagnostic }).lastFailure.code, 123);
+  channels.at(-1)!.onFrame({ type: 'state', state: 'confirm', connected: false });
+  channels.at(-1)!.onExit(new Error('simulated process exit during confirmation'));
+  const crashed = await driver.manage('status') as Params;
+  assert.equal(crashed.state, 'crashed'); assert.equal(crashed.qrImage, undefined);
+  await driver.manage('restart'); assert.deepEqual(automatic, [true, false, false]);
+  await driver.manage('login');
+  const confirmation: QqLoginDiagnostic = { ...start, attemptId: 'abcdef012345', startedAt: Date.now(), time: Date.now(),
+    stage: 'confirmation_pending', source: 'qr_query', code: 53 };
+  channels.at(-1)!.onDiagnostic!(confirmation);
+  channels.at(-1)!.onFrame({ type: 'state', state: 'confirm', connected: false });
+  assert.equal(driver.status().protection!.autoLoginPaused, false);
+  const interrupted = await driver.manage('restart') as Params;
+  assert.deepEqual(automatic, [true, false, false, false], 'manual restart during confirmation must not start another login');
+  assert.equal((interrupted.diagnostics as { lastFailure: QqLoginDiagnostic }).lastFailure.stage, 'canceled');
 });
 
 const assembly = fileURLToPath(new URL('../native/YukinoBridge.QQ/bin/Release/net10.0/YukinoBridge.QQ.dll', import.meta.url));
